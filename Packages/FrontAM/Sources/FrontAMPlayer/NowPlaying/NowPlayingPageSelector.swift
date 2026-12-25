@@ -1,7 +1,12 @@
 import SwiftUI
 
+public struct PlayerCommentsAction {
+    public let open: @MainActor () -> Void
+    public init(_ open: @escaping @MainActor () -> Void) { self.open = open }
+}
+
 extension EnvironmentValues {
-    @Entry public var playerCommentsAction: (@MainActor () -> Void)? = nil
+    @Entry public var playerCommentsAction: PlayerCommentsAction? = nil
     @Entry public var playerCommentsBadge: String? = nil
 }
 
@@ -64,8 +69,8 @@ struct NowPlayingPageSelector: View {
         .animation(accessibilityReduceMotion ? nil : .smooth(duration: 0.25), value: hasLyrics)
     }
 
-    private func commentsButton(action: @escaping @MainActor () -> Void, badge: String?, scale: CGFloat) -> some View {
-        Button(action: action) {
+    private func commentsButton(action: PlayerCommentsAction, badge: String?, scale: CGFloat) -> some View {
+        Button { action.open() } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "bubble.left.and.bubble.right")
                     .resizable()
@@ -232,9 +237,9 @@ struct NowPlayingPadBottomBar: View {
         .animation(accessibilityReduceMotion ? nil : .smooth(duration: 0.25), value: hasLyrics)
     }
 
-    private func padCommentsButton(action: @escaping @MainActor () -> Void, badge: String?) -> some View {
+    private func padCommentsButton(action: PlayerCommentsAction, badge: String?) -> some View {
         let s = controlScale
-        return Button(action: action) {
+        return Button { action.open() } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "bubble.left.and.bubble.right")
                     .resizable()

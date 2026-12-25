@@ -20,7 +20,7 @@ public struct PlayerAudioQuality: Equatable, Sendable {
 
 }
 
-public struct PlayerMenuSubmenuItem: Identifiable, Sendable {
+@MainActor public struct PlayerMenuSubmenuItem: Identifiable {
     public let id: String
     public let title: String
     public let systemImage: String?
@@ -36,7 +36,7 @@ public struct PlayerMenuSubmenuItem: Identifiable, Sendable {
     }
 }
 
-public struct PlayerMenuSubmenu: Identifiable, Sendable {
+@MainActor public struct PlayerMenuSubmenu: Identifiable {
     public let id: String
     public let title: String
     public let systemImage: String

@@ -60,11 +60,13 @@ struct PlayerNowPlayingHostView: View {
     @State private var cache = PlayerPresentationCache()
     @State private var showsComments = false
 
+    private var commentsAction: PlayerCommentsAction? {
+        guard isActive, canOpenSongComments, makeSongCommentsSheet != nil else { return nil }
+        return PlayerCommentsAction { showsComments = true }
+    }
+
     var body: some View {
         let services = cache.fullScreen(actions: actions, library: library, loadArtwork: loadArtwork)
-        let commentsAction: (@MainActor () -> Void)? = (isActive && canOpenSongComments && makeSongCommentsSheet != nil)
-            ? { showsComments = true }
-            : nil
         FullScreenPlayerView(player: player,
             services: services,
             initialPage: initialPage, isActive: isActive, onDismiss: onDismiss,
