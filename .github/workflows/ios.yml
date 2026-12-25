@@ -33,20 +33,37 @@ jobs:
                   env=dict(os.environ, DEVELOPER_DIR=str(app / "Contents/Developer"))
               )
               return tuple(map(int, re.search(r"Xcode ([0-9.]+)", out)[1].split(".")))
+          def has_metal(app):
+              r = subprocess.run(
+                  ["xcrun", "metal", "-v"],
+                  stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL,
+                  env=dict(os.environ, DEVELOPER_DIR=str(app / "Contents/Developer"))
+              )
+              return r.returncode == 0
           apps = list(pathlib.Path("/Applications").glob("Xcode*.app"))
           if not apps:
               raise SystemExit("No Xcode installations found in /Applications")
-          app = max(apps, key=version)
-          ver = version(app)
-          print(f"Selected {app} -> Xcode {ver}")
-          if ver < (27, 0):
-              raise SystemExit(f"Requires Xcode 27.0 or newer, found {ver}")
+          candidates = [(version(a), has_metal(a), "Release_Candidate" not in a.name, a) for a in apps]
+          x27 = [c for c in candidates if c[0] >= (27, 0)]
+          if not x27:
+              raise SystemExit(f"Requires Xcode 27.0 or newer, found {[c[0] for c in candidates]}")
+          # Prefer Xcode 27 with Metal available and non-RC builds, then newest version
+          ver, metal_ok, _, app = max(x27, key=lambda c: (c[1], c[2], c[0]))
+          print(f"Selected {app} -> Xcode {ver} (metal={metal_ok})")
           developer = str(app / "Contents/Developer")
           with open(os.environ["GITHUB_ENV"], "a") as env:
               env.write(f"DEVELOPER_DIR={developer}\n")
           PY
           xcodebuild -version
           swift --version
+
+      - name: 确保 Metal Toolchain 可用
+        run: |
+          if ! xcrun metal -v >/dev/null 2>&1; then
+            echo "Downloading MetalToolchain..."
+            xcodebuild -downloadComponent MetalToolchain
+          fi
 
       - name: 安装 XcodeGen
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
