@@ -16,13 +16,13 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 40
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: 选择 Xcode 27.1+ 工具链
+      - name: 选择 Xcode 27 工具链
         run: |
           python3 - <<'PY'
           import os, pathlib, re, subprocess
@@ -39,8 +39,8 @@ jobs:
           app = max(apps, key=version)
           ver = version(app)
           print(f"Selected {app} -> Xcode {ver}")
-          if ver < (27, 1):
-              raise SystemExit(f"Requires Xcode 27.1 or newer, found {ver}")
+          if ver < (27, 0):
+              raise SystemExit(f"Requires Xcode 27.0 or newer, found {ver}")
           developer = str(app / "Contents/Developer")
           with open(os.environ["GITHUB_ENV"], "a") as env:
               env.write(f"DEVELOPER_DIR={developer}\n")
@@ -113,7 +113,7 @@ jobs:
           echo "IPA size: $(du -sh Melo-unsigned.ipa | cut -f1)"
 
       - name: 上传 IPA 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Melo-unsigned-ipa
           path: build/Melo-unsigned.ipa
@@ -122,7 +122,7 @@ jobs:
 
       - name: 上传构建日志（失败时）
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: melo-build-log
           path: build/xcodebuild.log
