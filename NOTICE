@@ -1,0 +1,16 @@
+Third-Party Notices
+===================
+
+1. FrontAM (https://github.com/Fab1e2000/FrontAM)
+   - Browsing/Core/Navigation modules: MIT License, Copyright (c) Fab1e2000 and contributors.
+   - Player/Popup components include portions derived from NeoDizzy / MeloX (GPL-3.0) and
+     vendored LNPopupUI / LNPopupController (MIT License, Copyright (c) Leo Natan).
+   - Full upstream license texts are fetched with the SwiftPM package at build time.
+
+2. LRCLIB (https://lrclib.net)
+   - Optional open lyrics fallback API accessed directly at runtime by user playback.
+
+3. Disclaimer
+   - Melo iOS does not bundle any copyrighted audio files or third-party music source scripts.
+   - Users are responsible for providing their own local music files, online account sessions,
+     or LX-compatible scripts in compliance with applicable laws and service terms.

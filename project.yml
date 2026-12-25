@@ -1,0 +1,121 @@
+name: Melo
+options:
+  bundleIdPrefix: com.wzyzy0v0
+  deploymentTarget:
+    iOS: "27.0"
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+packages:
+  FrontAM:
+    url: https://github.com/Fab1e2000/FrontAM.git
+    from: "0.4.4"
+targets:
+  Melo:
+    type: application
+    platform: iOS
+    sources:
+      - path: Melo
+        excludes:
+          - "Melo.entitlements"
+      - path: Shared
+    dependencies:
+      - package: FrontAM
+        product: FrontAM
+      - target: MeloWidgetExtension
+        embed: true
+    info:
+      path: Melo/Info.plist
+      properties:
+        CFBundleDisplayName: Melo
+        CFBundleLocalizations:
+          - zh-Hans
+          - en
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIBackgroundModes:
+          - audio
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSSupportsLiveActivities: true
+        CADisableMinimumFrameDurationOnPhone: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSPhotoLibraryUsageDescription: 选择图片作为歌单封面。
+        NSCameraUsageDescription: 拍摄照片作为歌单封面。
+        NSBluetoothAlwaysUsageDescription: 识别当前连接的耳机或音频设备以显示对应图标。
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+    entitlements:
+      path: Melo/Melo.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: Melo/Melo.entitlements
+        ENABLE_BITCODE: NO
+        SWIFT_OBJC_INTEROP_MODE: objcxx
+        OTHER_LDFLAGS:
+          - $(inherited)
+  MeloWidgetExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: WidgetExtension
+        excludes:
+          - "MeloWidgets.entitlements"
+      - path: Shared
+    info:
+      path: WidgetExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Melo 小组件
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: WidgetExtension/MeloWidgets.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo.widget
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: WidgetExtension/MeloWidgets.entitlements
+        ENABLE_BITCODE: NO
+        SKIP_INSTALL: YES
+  MeloTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MeloTests
+    dependencies:
+      - target: Melo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Melo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Melo
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  Melo:
+    build:
+      targets:
+        Melo: all
+        MeloWidgetExtension: all
+        MeloTests:
+          - test
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - MeloTests
+    archive:
+      config: Release

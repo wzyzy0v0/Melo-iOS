@@ -1,0 +1,21 @@
+# Xcode
+*.xcodeproj/
+*.xcworkspace/
+build/
+dist/
+DerivedData/
+*.xcarchive/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Swift / macOS
+.DS_Store
+.swiftpm/
+Package.resolved
+
+# Local secrets & user data
+*.p12
+*.mobileprovision
+*.pem
+.env
