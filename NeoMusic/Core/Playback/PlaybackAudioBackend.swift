@@ -1,0 +1,818 @@
+@preconcurrency import AVFoundation
+
+struct PlaybackDeckState: Sendable {
+    let deckID: ObjectIdentifier
+    let itemID: UUID?
+    let currentPlaybackTime: Double?
+    let rate: Float
+    let isReady: Bool
+    let seekCount: Int
+}
+
+struct AutoMixHandoff: Equatable, Sendable {
+    let startedAt: TimeInterval
+    let outgoingFraction: Double
+    var incomingTimeline: PlaybackTimelineAnchor
+}
+
+struct PlaybackBackendSnapshot: Sendable {
+    let generation: Int
+    let sequence: UInt64
+    let isLoading: Bool
+    let isCrossfading: Bool
+    let elapsed: Double?
+    let duration: Double?
+    let playbackRate: Double
+    let isStreamingNetwork: Bool
+    let canPreloadNetwork: Bool
+    let failedNextURL: URL?
+    let error: String?
+    let hostTimestamp: TimeInterval
+    var autoMixHandoff: AutoMixHandoff? = nil
+    var autoMixStatus: String? = nil
+    var advancedResource: PlaybackResource? = nil
+}
+
+@PlaybackAudioActor
+final class PlaybackAudioBackend {
+    private nonisolated let graphLock = NSLock()
+    private nonisolated(unsafe) var currentGraph: SharedAudioGraph
+    nonisolated var graph: SharedAudioGraph {
+        graphLock.withLock { currentGraph }
+    }
+    private nonisolated let routeLossLock = NSLock()
+    private nonisolated(unsafe) var routeLossSuppressed = false
+    private var requestedStartPosition: Double = 0
+    private(set) var player: StreamingPlaybackDeck!
+    var incoming: StreamingPlaybackDeck!
+    var preparedResource: PlaybackResource?
+    private var lastCanPreloadNetwork = false
+    var crossfadeEnabled = false
+    var threshold: AutoMixThreshold = .standard
+    var currentResource: PlaybackResource?
+    var planID: UUID?
+    var transferGate: AutoMixTransferGate?
+    var planAccess: [AutoMixFileAccess] = []
+    var mixRecovery: (hostTime: UInt64, progress: Double)?
+    var planning: Task<Void, Never>?
+    var transition: AutoMixTransitionPlan?
+    var mixStartHostTime: UInt64?
+    var mixHandoff: AutoMixHandoff?
+    var autoMixStatus: String?
+    struct AnalysisInput: Sendable {
+        let id: String
+        let url: URL
+        var lease: AutoMixFileLease? = nil
+    }
+
+    let makePlan: @Sendable (AnalysisInput, AnalysisInput, AutoMixThreshold) async throws -> AutoMixTransitionPlan
+    var fadeStart: Double?
+    var isCrossfading = false
+    var gaplessStart: UInt64?
+    var gaplessOutgoingEnded = false
+    var isGaplessArmed: Bool { gaplessStart != nil }
+    var isPlaying = false
+    private var generation = 0
+    private var automaticPredecessor: Int?
+    private var latestSequence: UInt64 = 0
+    var lastAnchorElapsed: Double = 0
+    private var lastAnchorTimestamp: TimeInterval = 0
+    private var lastAnchorRate: Double = 0
+    private var monitorTask: Task<Void, Never>?
+    private var engineConfigurationObserver: NSObjectProtocol?
+
+    var onSnapshot: (@Sendable (PlaybackBackendSnapshot) -> Void)?
+    var onAdvanced: (@Sendable (Int, Int, PlaybackBackendSnapshot) -> Void)?
+    var onFinished: (@Sendable (Int, PlaybackBackendSnapshot) -> Void)?
+
+    nonisolated init(graph: SharedAudioGraph = SharedAudioGraph(),
+                     makePlan override: (@Sendable (String, URL, String, URL, AutoMixThreshold) async throws -> AutoMixTransitionPlan)? = nil) {
+        self.currentGraph = graph
+        self.makePlan = { outgoing, incoming, threshold in
+            if let override { return try await override(outgoing.id, outgoing.url, incoming.id, incoming.url, threshold) }
+            async let a = AutoMixAnalysisCache.shared.song(id: outgoing.id, url: outgoing.url, lease: outgoing.lease)
+            async let b = AutoMixAnalysisCache.shared.song(id: incoming.id, url: incoming.url, lease: incoming.lease)
+            let (outgoingSong, incomingSong) = try await (a, b)
+            try Task.checkCancellation()
+            return try AutoMixTransitionPlanner.plan(from: outgoingSong, to: incomingSong, threshold: threshold)
+        }
+    }
+
+    func bootstrap(
+        onSnapshot: @escaping @Sendable (PlaybackBackendSnapshot) -> Void,
+        onAdvanced: @escaping @Sendable (Int, Int, PlaybackBackendSnapshot) -> Void,
+        onFinished: @escaping @Sendable (Int, PlaybackBackendSnapshot) -> Void
+    ) {
+        self.onSnapshot = onSnapshot
+        self.onAdvanced = onAdvanced
+        self.onFinished = onFinished
+        self.player = StreamingPlaybackDeck(graph: graph)
+        self.incoming = StreamingPlaybackDeck(graph: graph)
+        bindPlayer()
+        observeEngineConfigurationChanges()
+    }
+
+    private func replaceGraph(_ newGraph: SharedAudioGraph) {
+        graphLock.withLock { currentGraph = newGraph }
+    }
+
+    private nonisolated var isRouteLossSuppressed: Bool {
+        routeLossLock.withLock { routeLossSuppressed }
+    }
+
+    private nonisolated func setRouteLossSuppressed(_ suppressed: Bool) {
+        routeLossLock.withLock { routeLossSuppressed = suppressed }
+    }
+
+    nonisolated func suppressPlaybackForUnavailableRoute() {
+        setRouteLossSuppressed(true)
+        Task { @PlaybackAudioActor [weak self] in
+            self?.pauseImmediatelyForRouteLoss()
+        }
+    }
+
+    private func pauseImmediatelyForRouteLoss() {
+        guard isRouteLossSuppressed else { return }
+        pauseForRouteLossInternal()
+    }
+
+    private func pauseForRouteLossInternal() {
+        let wasActive = isPlaying || graph.engine.isRunning || (player?.rate ?? 0) > 0
+        isPlaying = false
+        if mixStartHostTime != nil {
+            cancelFade()
+            discardAutoMix()
+            prepareAutoMix()
+        }
+        cancelGapless()
+        player?.pause()
+        incoming?.pause()
+        graph.pause()
+        stopMonitor()
+        if wasActive, player != nil {
+            emitSnapshot(force: true)
+        }
+    }
+
+    private func observeEngineConfigurationChanges() {
+        if let engineConfigurationObserver {
+            NotificationCenter.default.removeObserver(engineConfigurationObserver)
+            self.engineConfigurationObserver = nil
+        }
+        engineConfigurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: graph.engine, queue: nil
+        ) { [weak self] _ in
+            Task { @PlaybackAudioActor [weak self] in self?.recoverAfterConfigurationChange() }
+        }
+    }
+
+    private func recoverAfterConfigurationChange() {
+        if isRouteLossSuppressed {
+            pauseForRouteLossInternal()
+        }
+        guard player != nil, player.itemID != nil else { return }
+        cancelFade()
+        cancelGapless()
+        discardAutoMix()
+        graph.invalidateOutputTap()
+        graph.rebuildAutoMixForHardwareSampleRateChangeIfNeeded()
+        player.recoverAfterConfigurationChange()
+        if incoming.itemID != nil {
+            incoming.recoverAfterConfigurationChange()
+        }
+        prepareAutoMix()
+        updateMonitorSchedule()
+        emitSnapshot(force: true)
+    }
+
+    func rebuildAfterMediaServicesReset(sequence: UInt64) {
+        latestSequence = max(latestSequence, sequence)
+        setRouteLossSuppressed(false)
+        let savedResource = currentResource
+        let savedPrepared = preparedResource
+        let rawPosition = player?.currentPlaybackTime ?? requestedStartPosition
+        let savedPosition = rawPosition.isFinite ? max(0, rawPosition) : 0
+        let savedAutoMixEnabled = graph.autoMixEnabled
+
+        isPlaying = false
+        stopMonitor()
+        if player != nil {
+            cancelFade()
+            cancelGapless()
+            discardAutoMix()
+            player.clear()
+            incoming.clear()
+        }
+        if let engineConfigurationObserver {
+            NotificationCenter.default.removeObserver(engineConfigurationObserver)
+            self.engineConfigurationObserver = nil
+        }
+        graph.stop()
+
+        if graph.currentAutoMixSampleRate == nil {
+            graph.engine = AVAudioEngine()
+        } else {
+            let rebuiltGraph = SharedAudioGraph()
+            rebuiltGraph.autoMixEnabled = savedAutoMixEnabled
+            replaceGraph(rebuiltGraph)
+        }
+
+        self.player = StreamingPlaybackDeck(graph: graph)
+        self.incoming = StreamingPlaybackDeck(graph: graph)
+        bindPlayer()
+        observeEngineConfigurationChanges()
+
+        if let savedResource {
+            currentResource = savedResource
+            requestedStartPosition = savedPosition
+            player.load(url: savedResource.url, position: savedPosition, streamCache: savedResource.streamCache)
+            prepareNextInternal(savedPrepared)
+        } else {
+            currentResource = nil
+            preparedResource = nil
+            requestedStartPosition = 0
+        }
+        updateMonitorSchedule()
+        emitSnapshot(force: true)
+    }
+
+    private func bindPlayer() {
+        let observed = player
+        player.onChange = { [weak self, weak observed] in
+            guard let self, self.player === observed else { return }
+            if self.isGaplessArmed, self.player.isLoading {
+                self.cancelGapless()
+            }
+            if self.isPlaying, self.player.error != nil, !(self.isCrossfading && self.mixStartHostTime != nil) {
+                self.isPlaying = false
+                self.player.pause()
+                self.incoming.pause()
+                self.graph.pause()
+                self.stopMonitor()
+            }
+            self.emitSnapshot(force: true)
+            self.updateMonitorSchedule()
+        }
+        player.onEnded = { [weak self, weak observed] in
+            guard let self, self.player === observed, self.isPlaying else { return }
+            if self.isCrossfading, self.mixStartHostTime != nil, self.player.localNode == nil {
+                return
+            }
+            if self.preparedResource?.isValid == true, self.incoming.itemID != nil, self.incoming.error == nil {
+                if let armedStart = self.gaplessStart {
+                    var effectiveStart = armedStart
+                    if self.player.localNode == nil, self.incoming.localNode == nil,
+                       let refined = self.gaplessLatencyAdjustedEndHostTime() {
+                        self.gaplessStart = refined
+                        self.incoming.updateScheduledHostTime(refined)
+                        effectiveStart = refined
+                    }
+                    let now = self.graph.lastRenderHostTime ?? mach_absolute_time()
+                    let tailMargin = AVAudioTime.hostTime(forSeconds: 0.08 + (self.player.effects?.latency ?? 0))
+                    if now < effectiveStart &+ tailMargin {
+                        self.gaplessOutgoingEnded = true
+                        self.updateMonitorSchedule()
+                        return
+                    }
+                } else if !self.isCrossfading {
+                    self.incoming.play()
+                }
+                self.finishAutomaticHandoff()
+            } else {
+                self.isPlaying = false
+                self.cancelGapless()
+                self.player.pause()
+                self.incoming.pause()
+                self.graph.pause()
+                self.stopMonitor()
+                let snapshot = self.makeSnapshot()
+                self.onFinished?(self.generation, snapshot)
+            }
+        }
+    }
+
+    func finishAutomaticHandoff() {
+        guard isPlaying else { return }
+        let previous = generation
+        automaticPredecessor = previous
+        generation += 1
+        let promoted = preparedResource
+        let handoff = promoteIncomingInternal()
+        onAdvanced?(previous, generation, makeSnapshot(autoMixHandoff: handoff, advancedResource: promoted))
+    }
+
+    private func acceptsTransport(generation: Int, sequence: UInt64) -> Bool {
+        sequence >= latestSequence
+            && (generation == self.generation || generation == automaticPredecessor)
+    }
+
+    func load(url: URL, nextURL: URL?, songID: String? = nil, nextSongID: String? = nil, position: Double, generation: Int, sequence: UInt64) {
+        load(resource: PlaybackResource(url: url, songID: songID),
+             next: nextURL.map { PlaybackResource(url: $0, songID: nextSongID) },
+             position: position, generation: generation, sequence: sequence)
+    }
+
+    func load(resource: PlaybackResource, next: PlaybackResource?, position: Double, generation: Int, sequence: UInt64) {
+        guard generation >= self.generation else { return }
+        self.generation = generation
+        self.latestSequence = sequence
+        stopInternal(resetGeneration: false)
+        setRouteLossSuppressed(false)
+        currentResource = resource
+        requestedStartPosition = max(0, position)
+        player.load(url: resource.url, position: requestedStartPosition, streamCache: resource.streamCache)
+        prepareNextInternal(next)
+        emitSnapshot(force: true)
+    }
+
+    func prepareNext(resource: PlaybackResource?, generation: Int, sequence: UInt64) {
+        guard generation == self.generation else { return }
+        latestSequence = max(latestSequence, sequence)
+        prepareNextInternal(resource)
+        updateMonitorSchedule()
+        emitSnapshot(force: true)
+    }
+
+    private func prepareNextInternal(_ resource: PlaybackResource?) {
+        // The old deck is being discarded. Rewinding it would schedule
+        // another segment immediately before tearing down the node.
+        incoming.volume = 0
+        player.volume = 1
+        fadeStart = nil
+        isCrossfading = false
+        gaplessStart = nil
+        gaplessOutgoingEnded = false
+        discardAutoMix()
+        preparedResource = resource
+        if let url = resource?.url, !url.isFileURL || FileManager.default.fileExists(atPath: url.path) {
+            incoming.onChange = { [weak self] in
+                guard let self, self.incoming.error != nil else { return }
+                self.player.volume = 1
+                self.incoming.volume = 0
+                self.isCrossfading = false
+                self.fadeStart = nil
+                self.gaplessStart = nil
+                self.gaplessOutgoingEnded = false
+                self.discardAutoMix()
+                self.emitSnapshot(force: true)
+            }
+            // load clears the previous deck before starting preparation.
+            incoming.load(url: url, streamCache: resource?.streamCache)
+        } else {
+            incoming.clear()
+        }
+        prepareAutoMix()
+    }
+
+    func setCrossfadeEnabled(_ enabled: Bool, sequence: UInt64) {
+        latestSequence = max(latestSequence, sequence)
+        crossfadeEnabled = enabled
+        if graph.autoMixEnabled || mixStartHostTime != nil { return }
+        if !enabled {
+            cancelFade()
+        } else {
+            cancelGapless()
+        }
+        updateMonitorSchedule()
+        emitSnapshot(force: true)
+    }
+
+    func play(generation: Int, sequence: UInt64) {
+        guard acceptsTransport(generation: generation, sequence: sequence) else { return }
+        latestSequence = max(latestSequence, sequence)
+        setRouteLossSuppressed(false)
+        guard player.itemID != nil, player.error == nil else {
+            emitSnapshot(force: true)
+            return
+        }
+        isPlaying = true
+        player.play()
+        if isCrossfading { incoming.play() }
+        updateMonitorSchedule()
+        emitSnapshot(force: true)
+    }
+
+    func pause(generation: Int, sequence: UInt64) {
+        guard acceptsTransport(generation: generation, sequence: sequence) else { return }
+        latestSequence = max(latestSequence, sequence)
+        isPlaying = false
+        if mixStartHostTime != nil { cancelFade(); discardAutoMix(); prepareAutoMix() }
+        cancelGapless()
+        player.pause()
+        incoming.pause()
+        graph.pause()
+        stopMonitor()
+        emitSnapshot(force: true)
+    }
+
+    func seek(to seconds: Double, generation: Int, sequence: UInt64) {
+        guard acceptsTransport(generation: generation, sequence: sequence) else { return }
+        latestSequence = max(latestSequence, sequence)
+        // A seek for the outgoing track still advances the snapshot sequence after automatic handoff.
+        guard generation == self.generation else { return }
+        guard player.itemID != nil, player.error == nil else {
+            emitSnapshot(force: true)
+            return
+        }
+        cancelFade()
+        cancelGapless()
+        discardAutoMix()
+        requestedStartPosition = max(0, seconds)
+        player.seek(to: requestedStartPosition)
+        prepareAutoMix()
+        updateMonitorSchedule()
+        emitSnapshot(force: true)
+    }
+
+    func stop(generation: Int, sequence: UInt64) {
+        guard generation >= self.generation else { return }
+        self.generation = generation
+        latestSequence = sequence
+        stopInternal(resetGeneration: false)
+    }
+
+    private func stopInternal(resetGeneration: Bool) {
+        if resetGeneration { generation += 1 }
+        automaticPredecessor = nil
+        setRouteLossSuppressed(false)
+        isPlaying = false
+        stopMonitor()
+        discardAutoMix()
+        currentResource = nil
+        requestedStartPosition = 0
+        gaplessStart = nil
+        gaplessOutgoingEnded = false
+        // clear stops the nodes. Pausing first would publish an intermediate
+        // position from the outgoing item under the new generation.
+        let hadItem = player.itemID != nil || incoming.itemID != nil
+        player.clear()
+        incoming.clear()
+        if hadItem || graph.engine.isRunning { graph.stop() }
+        preparedResource = nil
+        fadeStart = nil
+        isCrossfading = false
+    }
+
+    func shutdown() {
+        if let engineConfigurationObserver {
+            NotificationCenter.default.removeObserver(engineConfigurationObserver)
+            self.engineConfigurationObserver = nil
+        }
+        stopInternal(resetGeneration: true)
+        onSnapshot = nil
+        onAdvanced = nil
+        onFinished = nil
+    }
+
+    func advancePrepared(expectedGeneration: Int, nextGeneration: Int, shouldContinuePlaying: Bool, sequence: UInt64) -> Bool {
+        guard expectedGeneration == self.generation,
+              incoming.itemID != nil, incoming.error == nil,
+              let url = preparedResource?.url,
+              !url.isFileURL || FileManager.default.fileExists(atPath: url.path) else {
+            return false
+        }
+        automaticPredecessor = nil
+        self.generation = nextGeneration
+        latestSequence = sequence
+        cancelFade()
+        cancelGapless()
+        discardAutoMix()
+        promoteIncomingInternal()
+        if shouldContinuePlaying {
+            setRouteLossSuppressed(false)
+            isPlaying = true
+            player.play()
+        } else {
+            isPlaying = false
+        }
+        updateMonitorSchedule()
+        emitSnapshot(force: true)
+        return true
+    }
+
+    func replaceResource(
+        resource: PlaybackResource,
+        expectedGeneration: Int,
+        nextGeneration: Int,
+        sequence: UInt64,
+        fallbackElapsed: Double,
+        onSwapped: @escaping @MainActor @Sendable (Double) -> Bool
+    ) async throws -> PlaybackBackendSnapshot {
+        try Task.checkCancellation()
+        cancelFade()
+        cancelGapless()
+        discardAutoMix()
+        let initialNative = player.currentPlaybackTime
+        let initialPosition = max(0, (!isPlaying && initialNative.map { abs($0 - fallbackElapsed) < 0.05 } == true)
+            ? fallbackElapsed : (initialNative ?? fallbackElapsed))
+        let candidate = StreamingPlaybackDeck(graph: graph)
+        candidate.load(url: resource.url, position: initialPosition, streamCache: resource.streamCache)
+        do {
+            try await candidate.waitUntilReady()
+            guard expectedGeneration == self.generation, !Task.isCancelled else {
+                candidate.clear(); prepareAutoMix(); throw CancellationError()
+            }
+            if isPlaying, candidate.localNode == nil, let live = player.currentPlaybackTime,
+               live - (candidate.currentPlaybackTime ?? initialPosition) > 0.06 {
+                let dur = candidate.playbackDuration ?? player.playbackDuration ?? 0
+                candidate.seek(to: dur > 0 ? min(max(0, dur - 0.02), live + 0.03) : live + 0.03)
+                try await candidate.waitUntilReady()
+            }
+        } catch is CancellationError {
+            candidate.clear(); prepareAutoMix(); throw CancellationError()
+        } catch {
+            AppLogger.failure(AppLogger.playback, "backend.replacement.prepare", error: error)
+            candidate.clear(); prepareAutoMix(); throw error
+        }
+        guard expectedGeneration == self.generation, !Task.isCancelled else {
+            candidate.clear(); prepareAutoMix(); throw CancellationError()
+        }
+        let wasPlaying = isPlaying
+        player.pause()
+        let nativePosition = player.currentPlaybackTime
+        let position: Double = if !wasPlaying, let nativePosition, abs(nativePosition - fallbackElapsed) < 0.05 {
+            fallbackElapsed
+        } else {
+            nativePosition ?? fallbackElapsed
+        }
+        cancelFade(); cancelGapless(); player.clear()
+        automaticPredecessor = nil
+        self.generation = nextGeneration
+        latestSequence = max(latestSequence, sequence)
+        discardAutoMix()
+        player = candidate
+        currentResource = resource
+        let handoffPosition: Double
+        if candidate.localNode == nil, let ready = candidate.currentPlaybackTime,
+           ready >= initialPosition - 0.02, abs(ready - position) <= 0.08 {
+            handoffPosition = ready
+        } else {
+            player.seek(to: position)
+            handoffPosition = position
+        }
+        requestedStartPosition = max(0, handoffPosition)
+        bindPlayer()
+        prepareAutoMix()
+
+        let swapSequence = latestSequence
+        let resume = await onSwapped(handoffPosition)
+        guard self.generation == nextGeneration, player === candidate, !Task.isCancelled else {
+            throw CancellationError()
+        }
+        if latestSequence == swapSequence {
+            if resume { setRouteLossSuppressed(false) }
+            isPlaying = resume
+            if resume { player.play() } else { player.pause(); graph.pause() }
+        }
+        updateMonitorSchedule()
+        try await candidate.waitUntilReady()
+        try Task.checkCancellation()
+        guard self.generation == nextGeneration, player === candidate else { throw CancellationError() }
+        let finalSnapshot = makeSnapshot()
+        onSnapshot?(finalSnapshot)
+        return finalSnapshot
+    }
+
+    @discardableResult
+    private func promoteIncomingInternal() -> AutoMixHandoff? {
+        var handoff: AutoMixHandoff?
+        if mixStartHostTime != nil, let plan = transition {
+            player.effects?.silence()
+            incoming.effects?.apply(plan, deck: .incoming, progress: 1)
+            if isCrossfading {
+                handoff = mixHandoff ?? captureAutoMixHandoff(at: ProcessInfo.processInfo.systemUptime)
+            }
+            incoming.commitStagedAutoMixFile()
+        }
+        player.clear()
+        discardAutoMix(keepIncomingFile: true)
+        currentResource = preparedResource
+        requestedStartPosition = 0
+        player = incoming
+        incoming = StreamingPlaybackDeck(graph: graph)
+        player.volume = 1
+        preparedResource = nil
+        fadeStart = nil
+        isCrossfading = false
+        gaplessStart = nil
+        gaplessOutgoingEnded = false
+        bindPlayer()
+        if player.error != nil {
+            isPlaying = false
+            player.pause()
+            graph.pause()
+            stopMonitor()
+        }
+        return handoff
+    }
+
+    func cancelFade() {
+        incoming.pause()
+        if isCrossfading || mixStartHostTime != nil { incoming.seek(to: 0) }
+        player.volume = 1
+        incoming.volume = 0
+        fadeStart = nil
+        isCrossfading = false
+    }
+
+    private func cancelGapless() {
+        guard isGaplessArmed else { return }
+        incoming.pause()
+        incoming.seek(to: 0)
+        gaplessStart = nil
+        gaplessOutgoingEnded = false
+    }
+
+    private func updateMonitorSchedule() {
+        guard isPlaying else {
+            stopMonitor()
+            return
+        }
+        guard monitorTask == nil else { return }
+        monitorTask = Task { @PlaybackAudioActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isPlaying else { break }
+                let interval = self.backgroundMonitorStep()
+                do {
+                    try await Task.sleep(for: interval)
+                } catch {
+                    break
+                }
+            }
+            if !Task.isCancelled { self?.monitorTask = nil }
+        }
+    }
+
+    private func stopMonitor() {
+        transferGate?.setAllowed(false)
+        monitorTask?.cancel()
+        monitorTask = nil
+    }
+
+    private func backgroundMonitorStep() -> Duration {
+        let wasCrossfading = isCrossfading
+        let monitoredDeck = player
+        var elapsed = player.currentPlaybackTime
+        var duration = player.playbackDuration
+        if !updateAutoMix(elapsed: elapsed, duration: duration) {
+            if !graph.autoMixEnabled {
+                updateFade(elapsed: elapsed, duration: duration)
+            }
+            updateGapless(elapsed: elapsed, duration: duration)
+        }
+        if player !== monitoredDeck {
+            elapsed = player.currentPlaybackTime
+            duration = player.playbackDuration
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let networkHeadroom = canPreloadNetwork
+        publishTransferPermission(headroom: networkHeadroom)
+
+        let rateChangedSignificantly = (effectivePlaybackRate == 0) != (lastAnchorRate == 0)
+            || (abs(effectivePlaybackRate - lastAnchorRate) > 0.015 && (now - lastAnchorTimestamp) >= 0.2)
+            || abs(effectivePlaybackRate - lastAnchorRate) > 0.08
+        var needsPublish = wasCrossfading != isCrossfading || networkHeadroom != lastCanPreloadNetwork
+            || rateChangedSignificantly
+        if !needsPublish, let elapsed, isPlaying, !player.isLoading {
+            let predicted = lastAnchorRate > 0
+                ? lastAnchorElapsed + max(0, now - lastAnchorTimestamp) * lastAnchorRate
+                : lastAnchorElapsed
+            let drift = abs(elapsed - predicted)
+            let sinceLastSync = now - lastAnchorTimestamp
+            if drift > 0.35 || sinceLastSync >= 5.0 {
+                needsPublish = true
+            }
+        }
+        if needsPublish {
+            emitSnapshot(force: true)
+        }
+
+        if mixStartHostTime != nil || isGaplessArmed { return .milliseconds(20) }
+        if isCrossfading {
+            return .milliseconds(33)
+        }
+        if preparedResource != nil {
+            let remaining = player.exactRemainingTime ?? ((duration ?? 0) > 0 && elapsed != nil ? duration! - elapsed! : nil)
+            if let remaining, remaining <= 4.5 {
+                return .milliseconds(40)
+            }
+        }
+        if transferGate != nil { return .milliseconds(150) }
+        return .milliseconds(250)
+    }
+
+    func setAutoMixEnabled(_ enabled: Bool, sequence: UInt64) {
+        latestSequence = max(latestSequence, sequence)
+        guard graph.autoMixEnabled != enabled else { return }
+        graph.autoMixEnabled = enabled
+        if enabled { crossfadeEnabled = false }
+        cancelFade()
+        cancelGapless()
+        discardAutoMix()
+        if enabled {
+            let playerNeeds = player.itemID != nil && player.needsAutoMixAttachment
+            let incomingNeeds = incoming.itemID != nil && incoming.needsAutoMixAttachment
+            if playerNeeds || incomingNeeds {
+                if player.itemID != nil { player.suspendForGraphReconfiguration() }
+                if incoming.itemID != nil { incoming.suspendForGraphReconfiguration() }
+                graph.stopForReconfiguration()
+                if playerNeeds { player.attachAutoMixWhileStopped() }
+                if incomingNeeds { incoming.attachAutoMixWhileStopped() }
+                graph.engine.prepare()
+                if player.itemID != nil { player.resumeAfterGraphReconfiguration() }
+                if incoming.itemID != nil { incoming.resumeAfterGraphReconfiguration() }
+            }
+        }
+        prepareAutoMix()
+        updateMonitorSchedule()
+        emitSnapshot(force: true)
+    }
+
+    func invalidateLocalFiles(_ standardizedPaths: Set<String>, sequence: UInt64) {
+        latestSequence = max(latestSequence, sequence)
+        guard !standardizedPaths.isEmpty else { return }
+        var invalidatedNextURL: URL?
+        let preparedMatches = preparedResource.map {
+            $0.url.isFileURL && standardizedPaths.contains($0.url.standardizedFileURL.path)
+        } ?? false
+        if preparedMatches || incoming.matchesLocalFile(standardizedPaths: standardizedPaths) {
+            invalidatedNextURL = preparedResource?.url ?? incoming.source
+            cancelFade()
+            cancelGapless()
+            discardAutoMix()
+            incoming.clear()
+            preparedResource = nil
+            updateMonitorSchedule()
+        } else if let currentAutoMixURL = player.autoMixFile?.url,
+                  standardizedPaths.contains(currentAutoMixURL.standardizedFileURL.path) {
+            cancelFade()
+            discardAutoMix()
+        }
+        if invalidatedNextURL != nil {
+            onSnapshot?(makeSnapshot(failedNextURLOverride: invalidatedNextURL))
+        }
+    }
+
+
+    private func makeSnapshot(
+        autoMixHandoff: AutoMixHandoff? = nil,
+        advancedResource: PlaybackResource? = nil,
+        failedNextURLOverride: URL? = nil
+    ) -> PlaybackBackendSnapshot {
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = player.currentPlaybackTime
+        let duration = player.playbackDuration
+        let playbackRate = effectivePlaybackRate
+        lastAnchorRate = playbackRate
+        if let elapsed {
+            lastAnchorElapsed = elapsed
+            lastAnchorTimestamp = now
+        }
+        lastCanPreloadNetwork = canPreloadNetwork
+        publishTransferPermission(headroom: lastCanPreloadNetwork)
+        var activeHandoff = mixHandoff
+        if activeHandoff != nil, let timeline = incomingAutoMixTimeline(at: now) {
+            activeHandoff?.incomingTimeline = timeline
+        }
+        return PlaybackBackendSnapshot(
+            generation: generation,
+            sequence: latestSequence,
+            isLoading: player.isLoading,
+            isCrossfading: isCrossfading,
+            elapsed: elapsed,
+            duration: duration,
+            playbackRate: playbackRate,
+            isStreamingNetwork: player.isStreamingNetwork,
+            canPreloadNetwork: lastCanPreloadNetwork,
+            failedNextURL: failedNextURLOverride ?? (incoming.error == nil ? nil : preparedResource?.url),
+            error: isCrossfading && mixStartHostTime != nil ? nil : player.error?.localizedDescription,
+            hostTimestamp: now,
+            autoMixHandoff: autoMixHandoff ?? activeHandoff,
+            autoMixStatus: autoMixStatus,
+            advancedResource: advancedResource
+        )
+    }
+
+    func emitSnapshot(force: Bool) {
+        guard force || isCrossfading else { return }
+        onSnapshot?(makeSnapshot())
+    }
+
+    func waitForLocalPlaybackSnapshot(generation: Int) async -> PlaybackBackendSnapshot? {
+        guard generation == self.generation, let deck = player, deck.source?.isFileURL == true else { return nil }
+        _ = try? await deck.waitUntilReady()
+        guard !Task.isCancelled, generation == self.generation, player === deck else { return nil }
+        return makeSnapshot()
+    }
+
+    func publishTransportSnapshot(generation: Int) {
+        guard generation == self.generation else { return }
+        emitSnapshot(force: true)
+    }
+
+    func debugState(prepared: Bool = false) -> PlaybackDeckState {
+        let deck: StreamingPlaybackDeck = (prepared ? incoming : player) ?? StreamingPlaybackDeck(graph: graph)
+        return PlaybackDeckState(deckID: ObjectIdentifier(deck), itemID: deck.itemID, currentPlaybackTime: deck.currentPlaybackTime,
+                                 rate: deck.rate, isReady: deck.isReadyForHandoff(), seekCount: deck.seekCount)
+    }
+}

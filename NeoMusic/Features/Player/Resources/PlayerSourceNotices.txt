@@ -1,0 +1,41 @@
+NeoMusic reference player source notices
+
+The imported player frontend is adapted directly from NeoDizzy, baseline
+bccecb66d32030ea55a564fe06fe0bda5598202b with its current player worktree changes.
+It is not an independently authored replacement.
+
+NeoDizzy identifies the full-screen player, motion/layout helpers, queue and
+related presentation code as derived from MeloX / MeloX_Modified (including
+reference b8bc60f): https://github.com/youshen2/MeloX
+These copied portions retain GPL version 3 licensing. Full license text is
+included in GPL-3.0.txt. Original file attribution comments are retained.
+NeoMusic changes adapt source-neutral data, local playback actions and Swift
+concurrency; they do not imply that upstream code is original NeoMusic work.
+Title swipes commit playback selection on gesture release and use SwiftUI's
+interruptible spring animation to settle the selected title.
+
+LNPopupUI: https://github.com/LeoNatan/LNPopupUI
+Baseline 60853564423524c9ed15cc74c5969d3e1ca666f1, MIT.
+NeoMusic forwards optional custom-title accessibility metadata to LNPopupItem's
+public accessibilityLabel and accessibilityHint properties for the mini-player.
+LNPopupController: https://github.com/LeoNatan/LNPopupController
+Baseline 4.6.3 / fe0d1b8ce3c6464a63f0dc5e82d4c1b641adb8cc, MIT.
+Currently used artwork-host, binding synchronization and title gesture patches
+from NeoDizzy are applied, along with NeoMusic appearance and local bar-placement
+trait forwarding corrections. There is no external-accessory portal fork
+in this imported runtime. Package NEOMUSIC-PATCHES.md files describe changes.
+MIT license texts for LNPopup and its utilities accompany this application in
+ThirdPartyLicenses.txt.
+
+Nuke: https://github.com/kean/Nuke, version 13.2.0, MIT.
+Used by the host adapter for player image loading, decoding and caching.
+The FrontAMPlayer package module receives images through PlayerArtworkProvider.
+Full license text accompanies this file in Nuke-LICENSE.txt.
+
+FFmpegAudio / ffmpeg-kit-spm: https://github.com/codewithtamim/ffmpeg-kit-spm,
+version 1.0.1 (revision f931c15092b8dc740a1944083e5622a0f1a3ca77), packaging
+FFmpegKit (https://github.com/arthenica/ffmpeg-kit) and FFmpeg (https://ffmpeg.org)
+XCFrameworks built with --full --enable-gpl (libavformat, libavcodec, libswresample,
+libavutil). Used for online audio stream demuxing, decoding and single-channel
+HTTP Range caching. FFmpeg GPL-enabled libraries are distributed under GNU GPL v3.0
+(see GPL-3.0.txt); FFmpegKit wrapper components use GNU LGPL v3.0 (see FFmpegAudioNotices.txt).

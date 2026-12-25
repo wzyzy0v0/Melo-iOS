@@ -2,8 +2,8 @@
   "name": "Melo",
   "identifier": "com.wzyzy0v0.melo.source",
   "subtitle": "仿 Apple Music 多源原生音乐播放器",
-  "description": "Melo iOS 版：接入 FrontAM 原生仿 Apple Music 界面，支持本地无损音乐、网易云音乐、LX 自定义音源脚本、逐字与多源歌词、双轨 Crossfade、桌面端 JSON 互通备份、灵动岛与 2x2 桌面小组件。",
-  "iconURL": "https://raw.githubusercontent.com/wzyzy0v0/Melo-iOS/main/Melo/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+  "description": "Melo iOS 版：基于 NeoMusic v0.3.2 二改，支持本地无损、网易云、网易云云盘、LX 补充音源、歌曲评论区、歌词兜底与偏移微调、桌面端 JSON 互通备份与 2x2 桌面小组件。",
+  "iconURL": "https://raw.githubusercontent.com/wzyzy0v0/Melo-iOS/main/NeoMusic/Resources/Assets.xcassets/AppIcon.appiconset/icon-light.png",
   "website": "https://github.com/wzyzy0v0/Melo-iOS",
   "tintColor": "0078D4",
   "featuredApps": [
@@ -15,9 +15,9 @@
       "name": "Melo",
       "bundleIdentifier": "com.wzyzy0v0.melo",
       "developerName": "wzyzy0v0",
-      "subtitle": "多源无损 · 逐字歌词 · 仿 Apple Music",
-      "localizedDescription": "支持「文件」App 本地无损曲库、网易云登录与歌单、JavaScriptCore 版 LX 自定义音源脚本、YRC/LRC/LRCLIB 多源歌词、双 Deck Crossfade 过渡、桌面端 Melo JSON 互通备份、灵动岛与 2x2 正在播放桌面小组件。",
-      "iconURL": "https://raw.githubusercontent.com/wzyzy0v0/Melo-iOS/main/Melo/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+      "subtitle": "多源无损 · 评论区 · 仿 Apple Music",
+      "localizedDescription": "基于 NeoMusic v0.3.2 二改，保留原生仿 Apple Music 体验、TagLib + FFmpegAudio 无损播放与 AutoMix 智能衔接，新增 LX 补充音源自动补位、网易云云盘、歌曲评论区、LRCLIB 歌词兜底与桌面端 JSON 备份互通。",
+      "iconURL": "https://raw.githubusercontent.com/wzyzy0v0/Melo-iOS/main/NeoMusic/Resources/Assets.xcassets/AppIcon.appiconset/icon-light.png",
       "tintColor": "0078D4",
       "category": "entertainment",
       "appPermissions": {
@@ -25,9 +25,8 @@
           "com.apple.security.application-groups"
         ],
         "privacy": {
-          "NSPhotoLibraryUsageDescription": "选择图片作为歌单封面。",
-          "NSCameraUsageDescription": "拍摄照片作为歌单封面。",
-          "NSBluetoothAlwaysUsageDescription": "识别当前连接的耳机或音频设备以显示对应图标。"
+          "NSCameraUsageDescription": "拍摄照片作为播放列表封面。",
+          "NSBluetoothAlwaysUsageDescription": "读取当前耳机型号，以显示对应的音频设备图标。"
         }
       },
       "versions": [
@@ -37,7 +36,7 @@
           "minOSVersion": "27.0",
           "downloadURL": "https://github.com/wzyzy0v0/Melo-iOS/releases/download/v0.1.0/Melo.ipa",
           "size": 0,
-          "localizedDescription": "首个预览版：接入 FrontAM 仿 Apple Music UI、本地无损扫描、网易云、LX 音源沙箱、多源歌词、双 Deck Crossfade、桌面端 JSON 互通备份、灵动岛与 2x2 桌面小组件。"
+          "localizedDescription": "基于 NeoMusic v0.3.2 二改的首个预览版：全新 Melo 图标、网易云云盘、LX 补充音源、歌曲评论区、LRCLIB 歌词兜底与桌面端 JSON 备份互通。"
         }
       ]
     }

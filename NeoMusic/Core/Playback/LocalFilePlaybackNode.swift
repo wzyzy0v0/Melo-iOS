@@ -1,0 +1,275 @@
+@preconcurrency import AVFoundation
+
+@PlaybackAudioActor final class LocalFilePlaybackNode {
+    var onEnded: (() -> Void)?
+    var onFailure: ((Error) -> Void)?
+
+    private let file: AVAudioFile
+    private let graph: SharedAudioGraph
+    private let playerNode = AVAudioPlayerNode()
+    private var ownsEffects: Bool
+    private(set) var effects: AutoMixEffects?
+    private let sampleRate: Double
+    private let totalFrames: AVAudioFramePosition
+
+    private var anchoredFrame: AVAudioFramePosition = 0
+    private var pausedTime: Double?
+    private var finished = false
+    private var isPlayingState = false
+    private var wantsPlayback = false
+    private var scheduleGeneration = 0
+    private var lastRenderedFrame: AVAudioFramePosition = 0
+
+    var volume: Float = 1 {
+        didSet {
+            if let effects {
+                effects.deckVolume = volume
+            } else {
+                playerNode.volume = volume
+            }
+        }
+    }
+
+    var isPlaying: Bool { isPlayingState }
+    var fileURL: URL { file.url }
+
+    var duration: Double? {
+        guard totalFrames > 0, sampleRate > 0 else { return nil }
+        return Double(totalFrames) / sampleRate
+    }
+
+    var currentTime: Double? {
+        guard sampleRate > 0 else { return nil }
+        if finished { return duration }
+        if let pausedTime { return pausedTime }
+        if isPlayingState, graph.engine.isRunning,
+           let nodeTime = playerNode.lastRenderTime,
+           nodeTime.isSampleTimeValid,
+           let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+           playerTime.sampleTime >= 0
+        {
+            lastRenderedFrame = anchoredFrame + min(totalFrames - anchoredFrame, playerTime.sampleTime)
+            return Double(lastRenderedFrame) / sampleRate
+        }
+        return Double(lastRenderedFrame) / sampleRate
+    }
+
+    init(file: AVAudioFile, graph: SharedAudioGraph, volume: Float, initialPosition: Double,
+         sharedEffects: AutoMixEffects? = nil) throws {
+        self.file = file
+        self.graph = graph
+        self.volume = volume
+        self.ownsEffects = sharedEffects == nil
+        self.sampleRate = max(1, file.processingFormat.sampleRate)
+        self.totalFrames = file.length
+
+        if let sharedEffects {
+            try graph.connectAutoMixAlternative(playerNode, format: file.processingFormat, effects: sharedEffects)
+            effects = sharedEffects
+        } else {
+            effects = try graph.attachPlaybackNode(playerNode, format: file.processingFormat, volume: volume)
+        }
+        if effects == nil { playerNode.volume = volume }
+
+        let clamped = Self.clampedSeconds(initialPosition, duration: Double(totalFrames) / sampleRate)
+        anchoredFrame = AVAudioFramePosition((clamped * sampleRate).rounded())
+        pausedTime = clamped
+        scheduleFrom(frame: anchoredFrame, startPlaying: false)
+    }
+
+    func play(atHostTime hostTime: UInt64? = nil) {
+        wantsPlayback = true
+        pausedTime = nil
+        if finished {
+            scheduleFrom(frame: 0, startPlaying: true, atHostTime: hostTime)
+            return
+        }
+        startEngineAndNodeIfNeeded(atHostTime: hostTime)
+    }
+
+    func exactEndHostTime() -> UInt64? {
+        guard isPlayingState, sampleRate > 0,
+              let nodeTime = playerNode.lastRenderTime,
+              nodeTime.isSampleTimeValid,
+              nodeTime.isHostTimeValid,
+              let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+              playerTime.sampleTime >= 0
+        else { return nil }
+        let playedFrames = anchoredFrame + playerTime.sampleTime
+        let remainingFrames = max(0, totalFrames - playedFrames)
+        let remainingSeconds = Double(remainingFrames) / sampleRate
+        return nodeTime.hostTime + AVAudioTime.hostTime(forSeconds: remainingSeconds)
+    }
+
+    func pause() {
+        wantsPlayback = false
+        let current = currentTime
+        playerNode.pause()
+        isPlayingState = false
+        if let current { pausedTime = current }
+    }
+
+    func seek(to seconds: Double) {
+        let maxDuration = Double(totalFrames) / sampleRate
+        let clamped = Self.clampedSeconds(seconds, duration: maxDuration)
+        let targetFrame = AVAudioFramePosition((clamped * sampleRate).rounded())
+        pausedTime = wantsPlayback ? nil : clamped
+        scheduleFrom(frame: targetFrame, startPlaying: wantsPlayback)
+    }
+
+    func recoverAfterConfigurationChange() {
+        if ownsEffects {
+            effects = graph.currentEffects(for: playerNode)
+            if effects == nil { playerNode.volume = volume }
+        }
+        let frame = AVAudioFramePosition(((currentTime ?? 0) * sampleRate).rounded())
+        scheduleFrom(frame: frame, startPlaying: wantsPlayback)
+    }
+
+    var needsAutoMixAttachment: Bool { effects == nil && ownsEffects }
+
+    func suspendForGraphReconfiguration() {
+        let position = currentTime ?? 0
+        if isPlayingState {
+            playerNode.pause()
+            isPlayingState = false
+        }
+        pausedTime = position
+    }
+
+    func attachAutoMixWhileStopped() {
+        guard effects == nil, ownsEffects, graph.autoMixEnabled else { return }
+        do {
+            let attached = try graph.hotAttachAutoMix(playerNode, format: file.processingFormat, volume: volume)
+            effects = attached
+            playerNode.volume = 1
+        } catch {
+            AppLogger.failure(AppLogger.playback, "automix.hot_attach.local", error: error)
+            playerNode.volume = volume
+        }
+    }
+
+    func resumeAfterGraphReconfiguration() {
+        let position = pausedTime ?? currentTime ?? 0
+        let frame = AVAudioFramePosition((position * sampleRate).rounded())
+        pausedTime = wantsPlayback ? nil : position
+        scheduleFrom(frame: frame, startPlaying: wantsPlayback)
+    }
+
+    func attachAutoMixIfNeeded() {
+        guard needsAutoMixAttachment, graph.autoMixEnabled else { return }
+        suspendForGraphReconfiguration()
+        graph.stopForReconfiguration()
+        attachAutoMixWhileStopped()
+        graph.engine.prepare()
+        resumeAfterGraphReconfiguration()
+    }
+
+    func takeOverAutoMixEffects(replacing source: AVAudioSourceNode) -> Bool {
+        guard !ownsEffects, let effects,
+              graph.promoteAutoMixAlternative(playerNode, replacing: source, effects: effects) else { return false }
+        ownsEffects = true
+        return true
+    }
+
+    func stopAndClean() {
+        scheduleGeneration &+= 1
+        wantsPlayback = false
+        isPlayingState = false
+        if ownsEffects { effects?.silence() }
+        playerNode.stop()
+        graph.detach(playerNode)
+        if ownsEffects { graph.releaseAutoMix(playerNode) }
+        effects = nil
+    }
+
+    private func scheduleFrom(frame: AVAudioFramePosition, startPlaying: Bool, atHostTime hostTime: UInt64? = nil) {
+        scheduleGeneration &+= 1
+        let generation = scheduleGeneration
+        // The initial schedule has no previous segments to flush.
+        if generation != 1 { playerNode.stop() }
+        anchoredFrame = min(max(0, frame), totalFrames)
+        lastRenderedFrame = anchoredFrame
+        finished = false
+
+        guard totalFrames > 0, anchoredFrame < totalFrames else {
+            isPlayingState = false
+            if totalFrames > 0 {
+                finished = true
+                if startPlaying {
+                    wantsPlayback = false
+                    onEnded?()
+                }
+            }
+            return
+        }
+
+        Self.forEachSegment(from: anchoredFrame, to: totalFrames) { start, count, isLast in
+            playerNode.scheduleSegment(
+                file,
+                startingFrame: start,
+                frameCount: count,
+                at: nil,
+                completionCallbackType: .dataPlayedBack,
+                completionHandler: isLast ? Self.makeCompletionHandler(node: self, generation: generation) : nil
+            )
+        }
+
+        if startPlaying {
+            startEngineAndNodeIfNeeded(atHostTime: hostTime)
+        } else {
+            isPlayingState = false
+        }
+    }
+
+    nonisolated static func forEachSegment(
+        from start: AVAudioFramePosition, to end: AVAudioFramePosition,
+        _ schedule: (AVAudioFramePosition, AVAudioFrameCount, Bool) -> Void
+    ) {
+        var frame = start
+        while frame < end {
+            let count = min(Int64(AVAudioFrameCount.max), end - frame)
+            schedule(frame, AVAudioFrameCount(count), frame + count == end)
+            frame += count
+        }
+    }
+
+    private func startEngineAndNodeIfNeeded(atHostTime hostTime: UInt64? = nil) {
+        do {
+            try graph.startIfNeeded()
+            try playerNode.playAudio(at: hostTime.map { AVAudioTime(hostTime: $0) })
+            isPlayingState = true
+        } catch {
+            let position = currentTime
+            isPlayingState = false
+            wantsPlayback = false
+            pausedTime = position
+            onFailure?(error)
+        }
+    }
+
+    private func handleSegmentCompleted(generation: Int) {
+        guard generation == scheduleGeneration, isPlayingState, graph.engine.isRunning else { return }
+        isPlayingState = false
+        wantsPlayback = false
+        finished = true
+        pausedTime = duration
+        onEnded?()
+    }
+
+    nonisolated private static func makeCompletionHandler(
+        node: LocalFilePlaybackNode,
+        generation: Int
+    ) -> @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void {
+        { [weak node] _ in
+            Task { @PlaybackAudioActor [weak node] in
+                node?.handleSegmentCompleted(generation: generation)
+            }
+        }
+    }
+
+    private static func clampedSeconds(_ seconds: Double, duration: Double) -> Double {
+        guard seconds.isFinite, duration.isFinite, duration > 0 else { return 0 }
+        return min(max(0, seconds), duration)
+    }
+}

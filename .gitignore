@@ -1,21 +1,20 @@
-# Xcode
-*.xcodeproj/
-*.xcworkspace/
-build/
-dist/
-DerivedData/
-*.xcarchive/
-*.ipa
-*.dSYM.zip
-*.dSYM
-
-# Swift / macOS
 .DS_Store
-.swiftpm/
-Package.resolved
-
-# Local secrets & user data
+__pycache__/
+DerivedData/
+build/
+.build/
+*.xcuserstate
+xcuserdata/
+.env
+.env.*
+!.env.example
+Config/*.local.xcconfig
+dist/
+*.xcresult/
+*.ipa
 *.p12
 *.mobileprovision
-*.pem
-.env
+AccountReference/
+/previews/
+.claude/
+.hermes/

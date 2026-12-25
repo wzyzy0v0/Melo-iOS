@@ -1,6 +1,6 @@
 name: Build iOS
 
-# 无签名构建 IPA 并上传 Artifact；安装与更新走 SideStore 自签。
+# 基于 NeoMusic v0.3.2 的 Melo iOS 无签名构建工作流；安装与更新走 SideStore 自签。
 on:
   workflow_dispatch:
   push:
@@ -48,7 +48,6 @@ jobs:
           x27 = [c for c in candidates if c[0] >= (27, 0)]
           if not x27:
               raise SystemExit(f"Requires Xcode 27.0 or newer, found {[c[0] for c in candidates]}")
-          # Prefer Xcode 27 with Metal available and non-RC builds, then newest version
           ver, metal_ok, _, app = max(x27, key=lambda c: (c[1], c[2], c[0]))
           print(f"Selected {app} -> Xcode {ver} (metal={metal_ok})")
           developer = str(app / "Contents/Developer")
@@ -68,8 +67,10 @@ jobs:
       - name: 安装 XcodeGen
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
 
-      - name: 静态校验工程结构
-        run: python3 scripts/verify_project.py
+      - name: 检查模块边界与许可清单
+        run: |
+          python3 scripts/check-module-boundaries.py
+          python3 scripts/check-vendor-notices.py
 
       - name: 生成 Xcode 工程
         run: xcodegen generate
@@ -79,8 +80,8 @@ jobs:
           set -o pipefail
           mkdir -p build
           xcodebuild archive \
-            -project Melo.xcodeproj \
-            -scheme Melo \
+            -project NeoMusic.xcodeproj \
+            -scheme NeoMusic \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath build/Melo.xcarchive \
@@ -92,14 +93,14 @@ jobs:
       - name: 校验产物并打包成 IPA
         run: |
           set -euo pipefail
-          APP="build/Melo.xcarchive/Products/Applications/Melo.app"
+          APP="build/Melo.xcarchive/Products/Applications/NeoMusic.app"
           if [ ! -d "$APP" ]; then
-            echo "::error::没有找到 Melo.app，Archive 失败"
+            echo "::error::没有找到 NeoMusic.app，Archive 失败"
             find build -maxdepth 4 -type d | head -40
             exit 1
           fi
-          EXT="$APP/PlugIns/MeloWidgetExtension.appex"
-          test -f "$EXT/MeloWidgetExtension"
+          EXT="$APP/PlugIns/NeoMusicWidget.appex"
+          test -f "$EXT/NeoMusicWidget"
           test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$EXT/Info.plist")" = "com.apple.widgetkit-extension"
 
           # 确保图标进包，避免桌面和 SideStore 列表无图标
@@ -107,8 +108,8 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons' "$APP/Info.plist" > /dev/null
 
           # 保留 App Group 权限声明供 SideStore 重签
-          codesign --force --sign - --timestamp=none --entitlements WidgetExtension/MeloWidgets.entitlements "$EXT"
-          codesign --force --sign - --timestamp=none --entitlements Melo/Melo.entitlements "$APP"
+          codesign --force --sign - --timestamp=none --entitlements NeoMusicWidget/NeoMusicWidget.entitlements "$EXT"
+          codesign --force --sign - --timestamp=none --entitlements NeoMusic/NeoMusic.entitlements "$APP"
           codesign --verify --strict "$EXT"
           codesign --verify --strict "$APP"
           codesign --display --entitlements - --xml "$EXT" > build/widget-entitlements.plist

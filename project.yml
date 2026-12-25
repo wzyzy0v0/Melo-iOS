@@ -1,83 +1,106 @@
-name: Melo
+name: NeoMusic
 options:
-  bundleIdPrefix: com.wzyzy0v0
+  bundleIdPrefix: com.elsterlee
   deploymentTarget:
     iOS: "27.0"
+  xcodeVersion: "27.0"
   developmentLanguage: zh-Hans
-  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    SWIFT_STRICT_CONCURRENCY: complete
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
-    TARGETED_DEVICE_FAMILY: "1,2"
 packages:
   FrontAM:
     url: https://github.com/Fab1e2000/FrontAM.git
     from: "0.4.4"
+  FFmpegAudio:
+    path: Packages/FFmpegAudio
+  AudioTags:
+    path: Packages/AudioTags
+  Nuke:
+    url: https://github.com/kean/Nuke
+    exactVersion: 13.2.0
+  LNSwiftUIUtils:
+    url: https://github.com/LeoNatan/LNSwiftUIUtils.git
+    exactVersion: 1.1.5
+  LNSystemMarqueeLabel:
+    url: https://github.com/LeoNatan/LNSystemMarqueeLabel
+    exactVersion: 0.1.2
 targets:
-  Melo:
+  NeoMusic:
     type: application
     platform: iOS
     sources:
-      - path: Melo
+      - path: NeoMusic
         excludes:
-          - "Melo.entitlements"
-      - path: Shared
+          - "*.entitlements"
     dependencies:
       - package: FrontAM
-        product: FrontAM
-      - target: MeloWidgetExtension
+        product: FrontAMPlayer
+      - package: FrontAM
+        product: FrontAMCore
+      - package: FrontAM
+        product: FrontAMPopup
+      - package: FrontAM
+        product: FrontAMNavigation
+      - package: FFmpegAudio
+      - package: AudioTags
+        product: AudioTagBridge
+      - package: FrontAM
+        product: FrontAMPages
+      - package: Nuke
+        product: Nuke
+      - target: NeoMusicWidget
         embed: true
     info:
-      path: Melo/Info.plist
+      path: NeoMusic/Info.plist
       properties:
-        CFBundleDisplayName: Melo
-        CFBundleLocalizations:
-          - zh-Hans
-          - en
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
-        UIBackgroundModes:
-          - audio
-        UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
-        NSSupportsLiveActivities: true
         CADisableMinimumFrameDurationOnPhone: true
-        NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
-        NSPhotoLibraryUsageDescription: 选择图片作为歌单封面。
-        NSCameraUsageDescription: 拍摄照片作为歌单封面。
-        NSBluetoothAlwaysUsageDescription: 识别当前连接的耳机或音频设备以显示对应图标。
+        UILaunchScreen:
+          UIImageName: LaunchBars
+          UIColorName: LaunchBackground
+          UIImageRespectsSafeAreaInsets: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
+        UIBackgroundModes: [audio]
+        NSBluetoothAlwaysUsageDescription: 读取当前耳机型号，以显示对应的音频设备图标。
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo
+        CODE_SIGN_ENTITLEMENTS: NeoMusic/NeoMusic.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Melo
+        INFOPLIST_KEY_NSCameraUsageDescription: 拍摄照片作为播放列表封面。
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: NO
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_OBJC_BRIDGING_HEADER: NeoMusic/NeoMusic-Bridging-Header.h
     entitlements:
-      path: Melo/Melo.entitlements
+      path: NeoMusic/NeoMusic.entitlements
       properties:
         com.apple.security.application-groups:
           - group.com.wzyzy0v0.melo
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: Melo/Melo.entitlements
-        ENABLE_BITCODE: NO
-        SWIFT_OBJC_INTEROP_MODE: objcxx
-        OTHER_LDFLAGS:
-          - $(inherited)
-  MeloWidgetExtension:
+  NeoMusicWidget:
     type: app-extension
     platform: iOS
     sources:
-      - path: WidgetExtension
+      - path: NeoMusicWidget
         excludes:
-          - "MeloWidgets.entitlements"
-      - path: Shared
+          - "*.entitlements"
+      - path: NeoMusic/Core/Widget/NowPlayingWidgetSnapshot.swift
     info:
-      path: WidgetExtension/Info.plist
+      path: NeoMusicWidget/Info.plist
       properties:
         CFBundleDisplayName: Melo 小组件
         CFBundleShortVersionString: $(MARKETING_VERSION)
@@ -85,43 +108,42 @@ targets:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
-      path: WidgetExtension/MeloWidgets.entitlements
+      path: NeoMusicWidget/NeoMusicWidget.entitlements
       properties:
         com.apple.security.application-groups:
           - group.com.wzyzy0v0.melo
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo.widget
-        GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: WidgetExtension/MeloWidgets.entitlements
-        ENABLE_BITCODE: NO
+        CODE_SIGN_ENTITLEMENTS: NeoMusicWidget/NeoMusicWidget.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
-  MeloTests:
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        TARGETED_DEVICE_FAMILY: "1,2"
+  NeoMusicTests:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: MeloTests
+      - path: NeoMusicTests
     dependencies:
-      - target: Melo
+      - target: NeoMusic
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo.tests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Melo.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Melo
-        BUNDLE_LOADER: $(TEST_HOST)
+        TARGETED_DEVICE_FAMILY: "1,2"
+
 schemes:
-  Melo:
+  NeoMusic:
     build:
       targets:
-        Melo: all
-        MeloWidgetExtension: all
-        MeloTests:
-          - test
+        NeoMusic: all
+    test:
+      language: zh-Hans
+      targets:
+        - NeoMusicTests
     run:
       config: Debug
-    test:
-      config: Debug
-      targets:
-        - MeloTests
     archive:
       config: Release

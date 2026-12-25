@@ -1,0 +1,60 @@
+{
+  "originHash" : "205e5c1fe8d4ebf6ade5951568ce3f2b6efd966d88729d935276a5dbbd0505ef",
+  "pins" : [
+    {
+      "identity" : "cxxtaglib",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sbooth/CXXTagLib.git",
+      "state" : {
+        "revision" : "9e499ea0a69d107791ac0a2fe9d6a59cf401c6f9",
+        "version" : "2.3.2"
+      }
+    },
+    {
+      "identity" : "ffmpeg-kit-spm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/codewithtamim/ffmpeg-kit-spm.git",
+      "state" : {
+        "revision" : "f931c15092b8dc740a1944083e5622a0f1a3ca77",
+        "version" : "1.0.1"
+      }
+    },
+    {
+      "identity" : "frontam",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Fab1e2000/FrontAM.git",
+      "state" : {
+        "revision" : "f9ebe8639d04dbc1684bf8969e62a7995d93a739",
+        "version" : "0.4.4"
+      }
+    },
+    {
+      "identity" : "lnswiftuiutils",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/LeoNatan/LNSwiftUIUtils.git",
+      "state" : {
+        "revision" : "181a95b992f84d99a14c562c86e8ebef3cbcdca9",
+        "version" : "1.1.5"
+      }
+    },
+    {
+      "identity" : "lnsystemmarqueelabel",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/LeoNatan/LNSystemMarqueeLabel",
+      "state" : {
+        "revision" : "a87c80c36e8cc84f05a691da33c838a8e93015f6",
+        "version" : "0.1.2"
+      }
+    },
+    {
+      "identity" : "nuke",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/kean/Nuke",
+      "state" : {
+        "revision" : "30f7a7e72e0607d304fbf69c799474bd5fb6d1ce",
+        "version" : "13.2.0"
+      }
+    }
+  ],
+  "version" : 3
+}
