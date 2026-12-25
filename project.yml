@@ -55,6 +55,9 @@ targets:
           UIApplicationSupportsMultipleScenes: false
     entitlements:
       path: Melo/Melo.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.wzyzy0v0.melo
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo
@@ -83,6 +86,9 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
       path: WidgetExtension/MeloWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.wzyzy0v0.melo
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wzyzy0v0.melo.widget
