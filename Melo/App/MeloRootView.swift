@@ -59,13 +59,18 @@ struct MeloRootView: View {
                 onSidebarVisibilityChange: { isSidebarVisible = $0 },
                 items: { environment in tabItems(environment: environment) }
             )
+            .ignoresSafeArea()
+            .environment(services.actions)
             .modifier(
                 FrontAMPlayerPopup(
                     isPresented: $isPlayerPresented,
                     artwork: services.artwork,
                     barColorScheme: currentNavigation.colorScheme,
                     onClose: popupClosed,
-                    missingArtwork: { ArtworkView(artwork: .missing) }
+                    missingArtwork: {
+                        ArtworkView(artwork: .missing, cornerRadius: 3)
+                            .environment(\.nativeArtworkSurfaceEnabled, false)
+                    }
                 ) { active, dismiss in
                     FullScreenPlayerView(
                         player: library.player,
@@ -74,6 +79,7 @@ struct MeloRootView: View {
                         onDismiss: dismiss,
                         artworkTransition: FrontAMPopupArtworkTransition()
                     )
+                    .environment(\.immersiveCollectionDetailEnabled, immersiveModeEnabled)
                 }
             )
         }
