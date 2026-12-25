@@ -521,10 +521,11 @@ public final class MeloPlaybackEngine: PlayerPlaybackSource, FrontAMTrackPlaybac
             object: nil,
             queue: .main
         ) { [weak self] note in
+            let endedItemID = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
             MainActor.assumeIsolated {
                 guard let self, !self.isCrossfading,
-                      let item = note.object as? AVPlayerItem,
-                      item === self.activeDeck.currentItem else { return }
+                      let endedItemID,
+                      self.activeDeck.currentItem.map(ObjectIdentifier.init) == endedItemID else { return }
                 if self.repeatMode == .one {
                     self.seek(to: 0)
                     self.activeDeck.play()
@@ -648,8 +649,9 @@ public final class MeloPlaybackEngine: PlayerPlaybackSource, FrontAMTrackPlaybac
             qualityBadge: badge
         )
         if let existing = liveActivity, existing.attributes.trackID == track.id {
+            let activityID = existing.id
             Task {
-                await existing.update(ActivityContent(state: state, staleDate: nil))
+                await Self.updateActivity(id: activityID, state: state)
             }
             return
         }
@@ -670,9 +672,25 @@ public final class MeloPlaybackEngine: PlayerPlaybackSource, FrontAMTrackPlaybac
 
     private func endLiveActivity() {
         guard let existing = liveActivity else { return }
+        let activityID = existing.id
         liveActivity = nil
         Task {
-            await existing.end(nil, dismissalPolicy: .immediate)
+            await Self.endActivity(id: activityID)
+        }
+    }
+
+    private nonisolated static func updateActivity(
+        id: String,
+        state: MeloPlaybackActivityAttributes.ContentState
+    ) async {
+        if let activity = Activity<MeloPlaybackActivityAttributes>.activities.first(where: { $0.id == id }) {
+            await activity.update(ActivityContent(state: state, staleDate: nil))
+        }
+    }
+
+    private nonisolated static func endActivity(id: String) async {
+        if let activity = Activity<MeloPlaybackActivityAttributes>.activities.first(where: { $0.id == id }) {
+            await activity.end(nil, dismissalPolicy: .immediate)
         }
     }
 }
