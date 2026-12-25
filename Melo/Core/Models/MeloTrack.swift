@@ -190,15 +190,15 @@ public struct MeloTrack: Identifiable, Hashable, Codable, Sendable {
             artist: artist,
             album: album,
             albumArtist: resolvedArtistNames.first ?? artist,
-            trackNumber: trackNumber,
+            trackNumber: trackNumber ?? 0,
             artwork: artwork,
             albumDirectory: resolvedAlbumID,
             artworkURL: resolvedArtworkURL,
             artworkBackdrop: backdrop,
             duration: max(0, durationMs / 1000),
             addedOrder: addedOrder,
-            year: year,
             isFavorite: isFavorite,
+            year: year,
             displaySource: .init()
         )
     }

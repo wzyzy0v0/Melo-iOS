@@ -169,20 +169,53 @@ public final class MeloLibraryStore {
         return map.values.sorted { $0.addedOrder > $1.addedOrder }.map(librarySongItem)
     }
 
+    public func artwork(for url: URL?) -> Artwork {
+        guard let url else { return .missing }
+        return url.isFileURL ? .file(url) : .deferred(id: url.absoluteString, placeholder: .missing)
+    }
+
     public func artwork(for urlString: String?) -> Artwork {
-        guard let urlString, let url = URL(string: urlString), !urlString.isEmpty else {
+        guard let urlString, !urlString.isEmpty, let url = URL(string: urlString) else {
             return .missing
         }
-        return url.isFileURL ? .file(url) : .url(url)
+        return artwork(for: url)
+    }
+
+    public var artworkLoadAction: ArtworkLoadAction {
+        ArtworkLoadAction(resolve: { [weak self] id in
+            await self?.resolveRemoteArtworkFile(for: id)
+        })
+    }
+
+    private func resolveRemoteArtworkFile(for id: String) async -> URL? {
+        guard let url = URL(string: id),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            return nil
+        }
+        LocalMusicScanner.ensureDirectoriesExist()
+        let hash = id.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+        let target = LocalMusicScanner.coversCacheDirectoryURL.appending(path: String(format: "remote-%016llx.jpg", hash))
+        if FileManager.default.fileExists(atPath: target.path) {
+            return target
+        }
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              !data.isEmpty else {
+            return nil
+        }
+        do {
+            try data.write(to: target, options: .atomic)
+            if let image = UIImage(data: data) {
+                artworkMemoryCache.setObject(image, forKey: target as NSURL)
+            }
+            return target
+        } catch {
+            return nil
+        }
     }
 
     public func librarySongItem(_ track: MeloTrack) -> LibrarySongItem {
-        let art: Artwork
-        if let url = track.resolvedArtworkURL {
-            art = url.isFileURL ? .file(url) : .url(url)
-        } else {
-            art = .missing
-        }
+        let art = artwork(for: track.resolvedArtworkURL)
         return track.toLibrarySongItem(
             artwork: art,
             backdrop: backdropsByTrackID[track.id],
@@ -192,9 +225,9 @@ public final class MeloLibraryStore {
 
     public var albums: [LibraryShelfItem] {
         let grouped = Dictionary(grouping: localTracks, by: \.resolvedAlbumID)
-        return grouped.compactMap { albumID, items in
+        return grouped.compactMap { albumID, items -> LibraryShelfItem? in
             guard let first = items.first else { return nil }
-            let art: Artwork = first.resolvedArtworkURL.map { $0.isFileURL ? .file($0) : .url($0) } ?? .missing
+            let art = artwork(for: first.resolvedArtworkURL)
             let route = LibraryRoute.album(albumID)
             return LibraryShelfItem(
                 id: albumID,
@@ -212,10 +245,10 @@ public final class MeloLibraryStore {
 
     public var artists: [LibraryArtistEntry] {
         let grouped = Dictionary(grouping: localTracks) { $0.resolvedArtistNames.first ?? $0.artist }
-        return grouped.compactMap { name, items in
+        return grouped.compactMap { name, items -> LibraryArtistEntry? in
             guard let first = items.first else { return nil }
             let artistID = "artist:\(name)"
-            let art: Artwork = first.resolvedArtworkURL.map { $0.isFileURL ? .file($0) : .url($0) } ?? .missing
+            let art = artwork(for: first.resolvedArtworkURL)
             let albumIDs = Set(items.map(\.resolvedAlbumID))
             let artistAlbums = albums.filter { albumIDs.contains($0.id) }
             return LibraryArtistEntry(
@@ -257,7 +290,7 @@ public final class MeloLibraryStore {
                 LibraryShelfItem(
                     id: id,
                     title: $0.name,
-                    artwork: $0.portrait,
+                    artwork: $0.portrait ?? .missing,
                     route: .artist(id),
                     isFavorite: $0.isFavorite,
                     isPinned: $0.isPinned
@@ -366,8 +399,8 @@ public final class MeloLibraryStore {
             playbackSource: { self.playback.playbackSourceTitle },
             requestMove: { self.playlists.pendingMove = self.playlists.playlist($0) },
             canDelete: { if case .playlist(let id) = $0 { self.playlists.canDelete(id) } else { false } },
-            edit: { if case .playlist(let id) = $0 { self.playlists.pendingEdit = self.playlists.playlist($0) } },
-            requestDelete: { if case .playlist(let id) = $0 { self.playlists.pendingDeletion = self.playlists.playlist($0) } },
+            edit: { if case .playlist(let id) = $0 { self.playlists.pendingEdit = self.playlists.playlist(id) } },
+            requestDelete: { if case .playlist(let id) = $0 { self.playlists.pendingDeletion = self.playlists.playlist(id) } },
             delete: { if case .playlist(let id) = $0 { self.playlists.deletePlaylist(id) } },
             notify: toasts.show
         )
@@ -499,7 +532,7 @@ public final class MeloLibraryStore {
         if let firstLocal = localTracks.first {
             quick.append(HomeQuickActionItem(
                 action: .privateRoaming,
-                artwork: firstLocal.resolvedArtworkURL.map { $0.isFileURL ? .file($0) : .url($0) },
+                artwork: artwork(for: firstLocal.resolvedArtworkURL),
                 subtitle: "随机漫游本地无损曲库"
             ))
         }

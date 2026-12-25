@@ -37,27 +37,9 @@ public enum LocalMusicScanner {
         ensureDirectoriesExist()
         let root = musicDirectoryURL
         let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return LocalScanResult(tracks: [], backdrops: [:], totalBytes: 0)
-        }
-
-        var audioFiles: [(url: URL, size: Int64, modDate: Date)] = []
-        var totalBytes: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
-                  values.isRegularFile == true else { continue }
-            let ext = fileURL.pathExtension.lowercased()
-            guard supportedExtensions.contains(ext) else { continue }
-            let size = Int64(values.fileSize ?? 0)
-            totalBytes += size
-            audioFiles.append((fileURL, size, values.contentModificationDate ?? .distantPast))
-        }
-
-        audioFiles.sort { $0.url.path < $1.url.path }
+        let collected = collectAudioFiles(under: root)
+        let audioFiles = collected.files
+        let totalBytes = collected.totalBytes
 
         var tracks: [MeloTrack] = []
         var backdrops: [String: AlbumArtworkBackdrop] = [:]
@@ -168,6 +150,30 @@ public enum LocalMusicScanner {
         }
 
         return LocalScanResult(tracks: tracks, backdrops: backdrops, totalBytes: totalBytes)
+    }
+
+    private static func collectAudioFiles(under root: URL) -> (files: [(url: URL, size: Int64, modDate: Date)], totalBytes: Int64) {
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return ([], 0)
+        }
+
+        var audioFiles: [(url: URL, size: Int64, modDate: Date)] = []
+        var totalBytes: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                  values.isRegularFile == true else { continue }
+            let ext = fileURL.pathExtension.lowercased()
+            guard supportedExtensions.contains(ext) else { continue }
+            let size = Int64(values.fileSize ?? 0)
+            totalBytes += size
+            audioFiles.append((fileURL, size, values.contentModificationDate ?? .distantPast))
+        }
+        audioFiles.sort { $0.url.path < $1.url.path }
+        return (audioFiles, totalBytes)
     }
 
     private static func findFolderCover(in directory: URL) -> URL? {

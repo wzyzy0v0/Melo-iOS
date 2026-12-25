@@ -85,6 +85,7 @@ struct MeloRootView: View {
         .environment(\.songMenuActions, library.songActions)
         .environment(\.collectionMenuActions, library.collectionActions)
         .environment(\.libraryToastCenter, library.toasts)
+        .environment(\.artworkLoadAction, library.artworkLoadAction)
         .environment(\.frontAMPageToolbarAccessory, .init { accountToolbarButton })
         .addToPlaylistSheet(library.playlists, toasts: library.toasts)
         .moveToFolderSheet(library.playlists)

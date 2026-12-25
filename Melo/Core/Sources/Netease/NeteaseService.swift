@@ -290,7 +290,7 @@ public final class NeteaseService {
         let artistName = artistsArray.compactMap { $0["name"] as? String }.joined(separator: " / ")
         let albumDict = (dict["al"] as? [String: Any]) ?? (dict["album"] as? [String: Any])
         let albumName = (albumDict?["name"] as? String) ?? "未知专辑"
-        let albumId = (albumDict?["id"] as? NSNumber)?.int64Value.map { "ncm-alb:\($0)" }
+        let albumId = (albumDict?["id"] as? NSNumber).map { "ncm-alb:\($0.int64Value)" }
         let coverUrl = (albumDict?["picUrl"] as? String)
         let durationMs = (dict["dt"] as? NSNumber)?.intValue ?? (dict["duration"] as? NSNumber)?.intValue ?? 0
         return MeloTrack(
