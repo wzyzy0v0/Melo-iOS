@@ -126,6 +126,7 @@ struct MeloSongCommentsView: View {
             }
             totalCount = page.totalCount
             hasMore = page.hasMore
+            MeloCommentCountStore.shared.update(songID: songID, count: page.totalCount)
         } catch {
             errorMessage = error.localizedDescription
         }

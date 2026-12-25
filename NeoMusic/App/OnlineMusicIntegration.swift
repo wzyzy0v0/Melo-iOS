@@ -133,6 +133,29 @@ final class OnlineLibraryIntegration {
             self?.publish()
         }
         container.runtime.configureOnlineResolver { [weak music] id in
+            if let lxTrack = MeloLXTrackRegistry.shared.track(for: id) {
+                let lx = MeloLXScriptEngine.shared
+                let choice = MeloAudioSourceOverrideStore.shared.choice(for: id)
+                let preferredScriptID: String? = if case .lxScript(let scriptID) = choice { scriptID } else { nil }
+                let level = music?.playbackQuality.rawValue ?? "lossless"
+                let result = try await lx.resolvePlayableURL(
+                    trackKey: id,
+                    rawID: lxTrack.rawID,
+                    title: lxTrack.title,
+                    artist: lxTrack.artist,
+                    album: lxTrack.album,
+                    preferredNeteaseLevel: level,
+                    platform: lxTrack.platform.rawValue,
+                    preferredScriptID: preferredScriptID
+                )
+                let qualityRaw: String = switch result.badge.qualityCode.lowercased() {
+                case "flac24bit": NeteaseMusicQuality.hiRes.rawValue
+                case "flac": NeteaseMusicQuality.lossless.rawValue
+                case "320k": NeteaseMusicQuality.high.rawValue
+                default: NeteaseMusicQuality.standard.rawValue
+                }
+                return PlaybackResource(url: result.url, expiresAt: Date().addingTimeInterval(600), quality: qualityRaw)
+            }
             guard let music, let parts = OnlineSongIdentity.parse(id), music.userID == parts.owner else {
                 throw NeteaseAccountError.authenticationRequired
             }
@@ -344,10 +367,25 @@ final class OnlineLibraryIntegration {
         let downloads = account.downloads
         await container.referenceLibrary.reader.configureRemoteLyrics { [weak music, weak downloads] id in
             try Task.checkCancellation()
+            let choice = MeloLyricsSourceOverrideStore.shared.choice(for: id)
+
+            if let lxTrack = MeloLXTrackRegistry.shared.track(for: id) {
+                guard let fallback = await MeloLRCLIBClient.fetchFallbackLRC(
+                    title: lxTrack.title,
+                    artist: lxTrack.artist,
+                    album: lxTrack.album,
+                    durationSeconds: lxTrack.durationSeconds > 0 ? lxTrack.durationSeconds : nil
+                ) else {
+                    return LyricsDocument()
+                }
+                return try await LyricsDocument.onlineLyrics(original: fallback, translation: "")
+            }
+
             guard let parts = OnlineSongIdentity.parse(id) else {
                 throw NeteaseAccountError.authenticationRequired
             }
-            if let file = downloads?.lyricsURL(songID: parts.song),
+            if choice == .auto,
+               let file = downloads?.lyricsURL(songID: parts.song),
                let lyrics = try? await LyricsReader.loadDownloadedFile(file) {
                 return lyrics
             }
@@ -356,9 +394,25 @@ final class OnlineLibraryIntegration {
                 throw NeteaseAccountError.authenticationRequired
             }
             let revision = music.sessionRevision
+            if choice == .lrclib {
+                if let song = music.songs[parts.song],
+                   let lrc = await MeloLRCLIBClient.fetchFallbackLRC(
+                       title: song.title,
+                       artist: song.artist,
+                       album: song.album,
+                       durationSeconds: song.duration > 0 ? Int(song.duration.rounded()) : nil
+                   ) {
+                    let doc = try await LyricsDocument.onlineLyrics(original: lrc, translation: "")
+                    guard revision == music.sessionRevision else { throw CancellationError() }
+                    return doc
+                }
+                return LyricsDocument()
+            }
             let lyrics = try await music.lyrics(songID: parts.song)
             var originalText = lyrics.original
-            if originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let translationText = (choice == .neteaseOriginalOnly) ? "" : lyrics.translation
+            if choice == .auto,
+               originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let song = music.songs[parts.song],
                let fallback = await MeloLRCLIBClient.fetchFallbackLRC(
                    title: song.title,
@@ -368,7 +422,7 @@ final class OnlineLibraryIntegration {
                ) {
                 originalText = fallback
             }
-            let document = try await LyricsDocument.onlineLyrics(original: originalText, translation: lyrics.translation)
+            let document = try await LyricsDocument.onlineLyrics(original: originalText, translation: translationText)
             guard revision == music.sessionRevision else { throw CancellationError() }
             return document
         }

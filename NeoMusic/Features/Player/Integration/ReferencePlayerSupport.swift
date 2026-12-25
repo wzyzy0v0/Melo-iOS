@@ -12,7 +12,9 @@ import Observation
         if let cachedSource { return cachedSource }
         let reader = reader
         let source = PlayerLyricsSource(revision: { [weak self] in
-            (self?.contentRevision ?? 0) &+ MeloLyricOffsetStore.shared.revision
+            (self?.contentRevision ?? 0)
+                &+ MeloLyricOffsetStore.shared.revision
+                &+ MeloLyricsSourceOverrideStore.shared.revision
         },
             load: { id in
                 let raw = try await reader.loadPlayerLyrics(trackID: id)
@@ -63,7 +65,7 @@ actor PlayerLyricsStoreAdapter {
             return entry.document
         }
         let document: LyricsDocument
-        if OnlineSongIdentity.parseOwnerAndSong(trackID) != nil {
+        if OnlineSongIdentity.parseOwnerAndSong(trackID) != nil || trackID.hasPrefix("lx:") {
             let imported = try await reader.loadImported(songID: trackID)
             try Task.checkCancellation()
             if let imported {
@@ -90,6 +92,10 @@ actor PlayerLyricsStoreAdapter {
         try Task.checkCancellation()
         return document.playerLyrics
     }
+    func invalidate(trackID: String) {
+        cache.removeAll { $0.id == trackID }
+    }
+
     func importFile(_ url: URL, trackID: String) async throws {
         try await reader.importFile(url, songID: trackID)
         cache.removeAll { $0.id == trackID }

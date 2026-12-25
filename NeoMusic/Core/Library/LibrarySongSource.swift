@@ -9,7 +9,7 @@ extension LibrarySongItem {
          duration: Int = 0, isPinned: Bool = false, addedOrder: Int = 0, isFavorite: Bool = false,
          favoriteAddedAt: Date? = nil, unavailabilityReason: String? = nil,
          onlineAlbumID: Int64? = nil, artistReferences: [LibraryArtistReference] = [], year: Int? = nil) {
-        let isOnline = OnlineSongIdentity.parseOwnerAndSong(id) != nil
+        let isOnline = OnlineSongIdentity.parseOwnerAndSong(id) != nil || id.hasPrefix("lx:")
         self.init(id: id, title: title, artist: artist, album: album,
                   albumArtist: albumArtist, trackNumber: trackNumber, artwork: artwork, albumDirectory: albumDirectory,
                   discNumber: discNumber, artworkData: artworkData, artworkURL: artworkURL, artworkBackdrop: artworkBackdrop,

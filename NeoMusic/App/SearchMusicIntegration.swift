@@ -45,6 +45,22 @@ final class SearchMusicIntegration {
 
     func connect() {
         guard !connected else { return }; connected = true
+        model.sourceOptions = [
+            .init(id: "netease", title: "网易云"),
+            .init(id: "lx:tx", title: "LX · QQ"),
+            .init(id: "lx:kw", title: "LX · 酷我"),
+            .init(id: "lx:wy", title: "LX · 网易云"),
+        ]
+        model.onSourceChange = { [weak self] _ in
+            guard let self else { return }
+            self.model.cachedGroups = [:]
+            self.model.groups = []
+            self.model.error = nil
+            self.model.hasMore = false
+            if self.model.submitted, !self.model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.runQuery(force: true)
+            }
+        }
         model.onQuery = { [weak self] in self?.runQuery() }
         model.onSubmit = { [weak self] in
             guard let self, isCurrentSession else { return }
@@ -147,10 +163,14 @@ final class SearchMusicIntegration {
 
     @discardableResult
     private func runQuery(force: Bool = false) -> Task<Void, Never>? {
+        let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let selectedSource = model.selectedSourceID
+        if selectedSource != "netease" {
+            return runLXQuery(query: query, sourceID: selectedSource, submitted: model.submitted, force: force)
+        }
         guard let store, isCurrentSession else { return nil }
         queryTask?.cancel()
         let id = UUID(); queryID = id
-        let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
         let kind = model.kind, submitted = model.submitted
         if displayedQuery != query {
             displayedQuery = query
@@ -203,6 +223,91 @@ final class SearchMusicIntegration {
         return task
     }
 
+    @discardableResult
+    private func runLXQuery(query: String, sourceID: String, submitted: Bool, force: Bool) -> Task<Void, Never>? {
+        queryTask?.cancel()
+        let id = UUID(); queryID = id
+        guard submitted, !query.isEmpty else {
+            model.isLoading = false
+            model.error = nil
+            model.groups = []
+            return nil
+        }
+        guard MeloLXScriptEngine.shared.hasEnabledSources else {
+            model.isLoading = false
+            model.groups = []
+            model.error = "请先在「设置 → 补充音源 (LX 脚本)」导入并启用 LX 脚本"
+            return nil
+        }
+        guard let platform = MeloLXSearchPlatform.from(searchSourceID: sourceID) else { return nil }
+        model.isLoading = true
+        model.error = nil
+        model.hasMore = false
+        model.groups = []
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let tracks: [MeloLXSearchTrack]
+                if platform == .wy, let store = self.store, self.isCurrentSession {
+                    await store.search(query, kind: .song, force: force)
+                    guard self.queryID == id, !Task.isCancelled else { return }
+                    tracks = (store.page?.groups.flatMap(\.items) ?? []).compactMap { resource in
+                        guard let song = resource.song else { return nil }
+                        return MeloLXSearchTrack(
+                            platform: .wy,
+                            rawID: String(song.id),
+                            title: song.title,
+                            artist: song.artist,
+                            album: song.album,
+                            durationSeconds: max(0, Int(song.duration.rounded())),
+                            artworkURL: song.artworkURL
+                        )
+                    }
+                } else {
+                    tracks = try await MeloLXSearchClient.search(query: query, platform: platform)
+                }
+                guard self.queryID == id, !Task.isCancelled else { return }
+                MeloLXTrackRegistry.shared.register(tracks)
+                let items: [MusicSearchItem] = tracks.map { track in
+                    let song = LibrarySongItem(
+                        id: track.id,
+                        title: track.title,
+                        artist: track.artist,
+                        album: track.album,
+                        albumArtist: track.artist,
+                        trackNumber: 0,
+                        artwork: .missing,
+                        artworkURL: track.artworkURL,
+                        duration: track.durationSeconds
+                    )
+                    self.publishedSongs[song.id] = song
+                    return MusicSearchItem(
+                        id: track.id,
+                        kind: .song,
+                        title: track.title,
+                        subtitle: "\(track.artist) · LX \(platform.displayName)",
+                        artwork: .missing,
+                        song: song,
+                        route: nil
+                    )
+                }
+                let group = MusicSearchGroup(kind: .song, items: items, hasMore: false)
+                self.model.groups = items.isEmpty ? [] : [group]
+                self.model.cachedGroups[self.model.kind] = self.model.groups
+                self.model.error = items.isEmpty ? "没有在 LX · \(platform.displayName) 找到相关歌曲" : nil
+                self.model.isLoading = false
+                self.publishSongs()
+            } catch is CancellationError {
+            } catch {
+                guard self.queryID == id else { return }
+                self.model.error = "LX 搜索失败：\(error.localizedDescription)"
+                self.model.isLoading = false
+            }
+        }
+        queryTask = task
+        return task
+    }
+
     private func refresh() async {
         if !model.isSearching && !model.submitted {
             await store?.loadCategories(force: true)
@@ -213,7 +318,7 @@ final class SearchMusicIntegration {
     }
 
     private func publish() {
-        guard let store, isCurrentSession else { return }
+        guard model.selectedSourceID == "netease", let store, isCurrentSession else { return }
         assign(\.ownerID, store.sessionOwnerID)
         assign(\.categories, Self.categoryItems(store.categories))
         if model.submitted {
@@ -238,6 +343,7 @@ final class SearchMusicIntegration {
 
     private func publishStatus(_ store: NeteaseSearchStore) {
         assign(\.history, store.history)
+        guard model.selectedSourceID == "netease" else { return }
         if model.submitted {
             let matches = matchesCurrentRequest(store)
             if matches { assign(\.isLoading, store.isLoading) }
@@ -404,6 +510,13 @@ final class SearchMusicIntegration {
     }
 
     func play(_ item: MusicSearchItem) {
+        if let target = item.song, target.id.hasPrefix("lx:") {
+            let candidates = model.submitted ? model.groups.flatMap(\.items).compactMap(\.song) : [target]
+            let songs = candidates.isEmpty ? [target] : candidates
+            let index = songs.firstIndex(where: { $0.id == target.id }) ?? 0
+            player.requestPlay(songs, startingAt: index, from: model.query, sourceOwnerID: nil, givesFeedback: false)
+            return
+        }
         guard isCurrentSession, let target = item.song else { return }
         let isCategorySelection = model.category != nil
             && model.categoryItems.contains(where: { $0.id == item.id || $0.song?.id == target.id })

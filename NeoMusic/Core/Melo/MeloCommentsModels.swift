@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 public struct MeloSongComment: Identifiable, Equatable, Sendable {
     public let id: Int64
@@ -50,5 +51,33 @@ public struct MeloSongCommentsPage: Sendable {
         self.comments = comments
         self.totalCount = totalCount
         self.hasMore = hasMore
+    }
+}
+
+@MainActor @Observable
+public final class MeloCommentCountStore {
+    public static let shared = MeloCommentCountStore()
+
+    public private(set) var counts: [Int64: Int] = [:]
+
+    private init() {}
+
+    public func count(for songID: Int64) -> Int? {
+        counts[songID]
+    }
+
+    public func update(songID: Int64, count: Int) {
+        guard songID > 0, count >= 0 else { return }
+        if counts[songID] != count {
+            counts[songID] = count
+        }
+    }
+
+    public func formattedBadge(for songID: Int64) -> String? {
+        guard let count = counts[songID], count > 0 else { return nil }
+        if count >= 10_000 {
+            return "\(count / 10_000)w+"
+        }
+        return "\(count)"
     }
 }

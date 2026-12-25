@@ -131,7 +131,8 @@ struct AppShell<Library: View>: View {
             .environment(referencePlayer)
             .environment(referenceLibrary)
             .environment(playlistLibrary)
-            .environment(\.canOpenSongComments, account.music != nil && (referencePlayer.currentTrack.flatMap { OnlineSongIdentity.parse($0.id) } != nil))
+            .environment(\.canOpenSongComments, account.music != nil && currentNeteaseSongID != nil)
+            .environment(\.songCommentsBadge, currentNeteaseSongID.flatMap { MeloCommentCountStore.shared.formattedBadge(for: $0) })
             .environment(\.makeSongCommentsSheet, {
                 AnyView(Group {
                     if let music = account.music,
@@ -146,6 +147,10 @@ struct AppShell<Library: View>: View {
                     }
                 })
             })
+            .task(id: currentNeteaseSongID) {
+                guard let songID = currentNeteaseSongID, let music = account.music else { return }
+                await music.prefetchCommentCount(songID: songID)
+            }
             .environment(\.libraryToastCenter, toasts)
             .environment(\.musicAppName, "Melo")
             .environment(\.immersiveCollectionDetailEnabled, immersiveModeEnabled)
@@ -197,6 +202,10 @@ struct AppShell<Library: View>: View {
                 NativeAlertAction("好", style: .cancel),
             ])
         }
+    }
+
+    private var currentNeteaseSongID: Int64? {
+        referencePlayer.currentTrack.flatMap { OnlineSongIdentity.parse($0.id)?.song }
     }
 
     private var loginPresentation: Binding<Bool> {

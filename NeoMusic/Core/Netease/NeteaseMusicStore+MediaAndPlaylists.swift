@@ -45,14 +45,18 @@ extension NeteaseMusicStore {
         let quality = playbackQuality
         let lx = MeloLXScriptEngine.shared
         let meta = songs[songID]
+        let overrideKey = "netease-song:\(songID)"
+        let overrideChoice = MeloAudioSourceOverrideStore.shared.choice(for: overrideKey)
 
-        func resolveViaLX() async throws -> NeteaseMusicStream {
+        func resolveViaLX(preferredScriptID: String? = nil) async throws -> NeteaseMusicStream {
             let result = try await lx.resolvePlayableURL(
                 songID: songID,
                 title: meta?.title ?? "",
                 artist: meta?.artist ?? "",
                 album: meta?.album ?? "",
-                preferredNeteaseLevel: quality.rawValue
+                preferredNeteaseLevel: quality.rawValue,
+                platform: "wy",
+                preferredScriptID: preferredScriptID
             )
             let mappedQuality: NeteaseMusicQuality = switch result.badge.qualityCode.lowercased() {
             case "flac24bit": .hiRes
@@ -66,6 +70,17 @@ extension NeteaseMusicStore {
                 quality: mappedQuality,
                 fileExtension: result.badge.qualityCode.lowercased().contains("flac") ? "flac" : "mp3"
             )
+        }
+
+        switch overrideChoice {
+        case .netease:
+            let official = try await run { [client] in try await client.stream(id: songID, quality: quality, credential: $0) }
+            lx.clearResolvedBadge(for: songID)
+            return official
+        case .lxScript(let scriptID):
+            return try await resolveViaLX(preferredScriptID: scriptID)
+        case .auto:
+            break
         }
 
         if lx.preferLXSource && lx.hasEnabledSources {
@@ -89,6 +104,14 @@ extension NeteaseMusicStore {
     func fetchComments(songID: Int64, offset: Int = 0) async throws -> MeloSongCommentsPage {
         let cred = credential
         return try await client.comments(songID: songID, limit: 30, offset: offset, credential: cred)
+    }
+
+    func prefetchCommentCount(songID: Int64) async {
+        guard songID > 0, MeloCommentCountStore.shared.count(for: songID) == nil else { return }
+        let cred = credential
+        if let page = try? await client.comments(songID: songID, limit: 1, offset: 0, credential: cred) {
+            MeloCommentCountStore.shared.update(songID: songID, count: page.totalCount)
+        }
     }
 
     func cachedStreamURL(owner: Int64, songID: Int64, stream: NeteaseMusicStream) -> URL? {

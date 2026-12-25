@@ -1,6 +1,6 @@
 name: Build iOS
 
-# 基于 NeoMusic v0.3.2 的 Melo iOS 无签名构建工作流；安装与更新走 SideStore 自签。
+# Melo iOS 无签名构建工作流；安装与更新走 SideStore 自签。
 on:
   workflow_dispatch:
   push:

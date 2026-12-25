@@ -5,6 +5,7 @@ import FrontAMPopup
 extension EnvironmentValues {
     @Entry var makeSongCommentsSheet: (@MainActor () -> AnyView)? = nil
     @Entry var canOpenSongComments = false
+    @Entry var songCommentsBadge: String? = nil
 }
 
 // A view owns the cache. Providers capture only the relay, so they can use the
@@ -51,6 +52,7 @@ struct PlayerNowPlayingHostView: View {
     @Environment(\.artworkLoadAction) private var loadArtwork
     @Environment(\.makeSongCommentsSheet) private var makeSongCommentsSheet
     @Environment(\.canOpenSongComments) private var canOpenSongComments
+    @Environment(\.songCommentsBadge) private var songCommentsBadge
     var initialPage: NowPlayingPage = .artwork
     var onDismiss: (() -> Void)? = nil
     var isActive = true
@@ -60,30 +62,16 @@ struct PlayerNowPlayingHostView: View {
 
     var body: some View {
         let services = cache.fullScreen(actions: actions, library: library, loadArtwork: loadArtwork)
+        let commentsAction: (@MainActor () -> Void)? = (isActive && canOpenSongComments && makeSongCommentsSheet != nil)
+            ? { showsComments = true }
+            : nil
         FullScreenPlayerView(player: player,
             services: services,
             initialPage: initialPage, isActive: isActive, onDismiss: onDismiss,
             onPresentationColorSchemeChange: onPresentationColorSchemeChange,
             artworkTransition: FrontAMPopupArtworkTransition())
-            .overlay(alignment: .topTrailing) {
-                if isActive, canOpenSongComments, makeSongCommentsSheet != nil {
-                    Button {
-                        showsComments = true
-                    } label: {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .frame(width: 36, height: 36)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay {
-                                Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
-                            }
-                    }
-                    .padding(.top, 12)
-                    .padding(.trailing, 20)
-                    .accessibilityLabel("查看评论")
-                }
-            }
+            .environment(\.playerCommentsAction, commentsAction)
+            .environment(\.playerCommentsBadge, songCommentsBadge)
             .sheet(isPresented: $showsComments) {
                 if let makeSongCommentsSheet {
                     makeSongCommentsSheet()

@@ -73,7 +73,7 @@ struct AccountPage: View {
                             SettingsRowLabel(
                                 title: "补充音源 (LX 脚本)",
                                 systemImage: "terminal",
-                                detail: enabled > 0 ? "已启用 \(enabled) 个" : "自动补位"
+                                detail: enabled > 0 ? "已启用 \(enabled) 个" : "导入 .js 脚本"
                             )
                         }
                         .accessibilityIdentifier("account.lxSources")
@@ -82,7 +82,7 @@ struct AccountPage: View {
                             SettingsRowLabel(
                                 title: "跨端备份 (Melo PC)",
                                 systemImage: "arrow.left.arrow.right.square",
-                                detail: "JSON 互通"
+                                detail: "JSON 换机"
                             )
                         }
                         .accessibilityIdentifier("account.meloBackup")

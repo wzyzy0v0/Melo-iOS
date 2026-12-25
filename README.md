@@ -1,42 +1,54 @@
 <div align="center">
-  <img src="NeoMusic/Resources/Assets.xcassets/AppIcon.appiconset/icon-light.png" width="112" alt="Melo" />
-  <h1>Melo iOS</h1>
-  <p>iOS 27 原生仿 Apple Music 多源音乐播放器 —— 基于 NeoMusic v0.3.2 二改，融入 LX 补充音源、网易云云盘、歌曲评论区与跨端备份。</p>
+  <img src="./NeoMusic/Resources/Assets.xcassets/AppIcon.appiconset/icon-light.png" width="96" height="96" alt="Melo" />
+  <h1>Melo</h1>
+  <p>iOS 27 原生多源音乐播放器 —— 本地无损 + 网易云与云盘 + LX 自定义音源与多源搜索 + 流光背景逐字歌词 + AutoMix 智能衔接。</p>
   <p>
-    <img src="https://img.shields.io/badge/iOS-27%2B-0078D4?style=flat-square" alt="iOS 27+" />
-    <img src="https://img.shields.io/badge/SwiftUI-FrontAM-0078D4?style=flat-square" alt="SwiftUI FrontAM" />
-    <img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" alt="GPL-3.0" />
+    <a href="https://github.com/wzyzy0v0/Melo-iOS/actions"><img src="https://img.shields.io/badge/Build-iOS%2027%2B-0078D4?style=flat-square" alt="iOS 27+" /></a>
+    <img src="https://img.shields.io/badge/SwiftUI-iOS%2027%2B-0078D4?style=flat-square" alt="SwiftUI iOS 27+" />
+    <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0" />
   </p>
 </div>
 
-> 本项目基于 [NeoMusic](https://github.com/Fab1e2000/NeoMusic)（GPL-3.0）二改开源，仅用于学习交流和个人曲库管理，禁止闭源商用。软件本身不包含任何音频文件或音源脚本，详见文末「声明」。
-
-## 功能
-
-- **原生仿 Apple Music 体验**：完整继承 NeoMusic 原生交互、自定义底栏、沉浸模式、横屏双栏歌词、AutoMix 智能衔接与 iPad 适配。
-- **双主源 + LX 补充音源**：保留本地无损与网易云双主源；支持导入 LX 自定义音源脚本，无版权或试听截断自动补位，也可切换为优先 LX 模式。
-- **网易云云盘**：以「我的音乐云盘」原生融入资料库歌单列表，支持置顶、搜索、排队与播放。
-- **歌曲评论区**：全屏播放器一键打开精彩热评与最新评论，支持引用回复与分页加载。
-- **歌词与跨端互通**：支持多源歌词兜底与按歌曲微调时间轴偏移，并兼容 Windows 桌面端 [Melo](https://github.com/wzyzy0v0/Melo-Music) JSON 换机备份互导。
-- **桌面小组件**：2×2 全幅封面桌面小组件，适配浅色、深色、透明与染色主屏。
+> 本项目以 GNU AGPL-3.0 协议开源，仅用于学习交流和个人曲库管理，禁止闭源商用。软件本身不带任何音频文件或音源脚本，在线功能需要自行登录对应账号或导入脚本，详见 [DISCLAIMER.md](./DISCLAIMER.md)。
 
 ## 下载安装
 
-在 [Actions](https://github.com/wzyzy0v0/Melo-iOS/actions) 构建产物或 [Releases](https://github.com/wzyzy0v0/Melo-iOS/releases) 获取未签名 `.ipa`，使用 SideStore 自签安装。
+在 [Actions](https://github.com/wzyzy0v0/Melo-iOS/actions) 最新构建产物或 [Releases](https://github.com/wzyzy0v0/Melo-iOS/releases) 获取未签名 `.ipa`，使用 SideStore 自签安装。
 
-发布正式版本后，也可在 SideStore 中添加软件源获取更新：
+发布正式版本后，也可以直接在 SideStore 里添加软件源获取更新：
 
 ```
 https://raw.githubusercontent.com/wzyzy0v0/Melo-iOS/main/source.json
 ```
 
-- 需要 iOS 27 及以上。
-- 签名时保留小组件扩展与共享权限，桌面小组件才能正常同步。
-- 覆盖升级会保留本地音乐、歌单、音源脚本与登录状态。
+- 需要 iOS 27 及以上系统。
+- 签名时请保留小组件扩展和 `group.com.wzyzy0v0.melo` 共享权限，桌面小组件才会正常同步。
+- 覆盖升级会保留本地音乐、歌单、音源脚本、歌词偏移与登录状态。
+- 桌面图标提供浅色、深色与染色三套外观，跟随 iOS 主屏设置自动切换。
+
+## 做了什么
+
+### 界面与系统习惯
+- 原生 SwiftUI 液态玻璃交互，支持自定义底部标签页顺序、歌单置顶与文件夹整理、沉浸模式、横屏双栏歌词与 iPad 分栏布局。
+- 封面动态取色背景与流畅双频 `MeshGradient` + 高斯模糊光晕流光动效，播放时自然流动，暂停后缓缓静止，并遵循「减弱动态效果」系统设置。
+- 接入系统锁屏与控制中心媒体控制、AirPlay 输出设备切换以及 2×2 全幅封面桌面小组件（适配浅色、深色、透明与染色主屏）。
+- 完整支持与 Windows 桌面端 [Melo](https://github.com/wzyzy0v0/Melo-Music) 互通的 `schemaVersion: 1` JSON 换机备份导入导出。
+
+### 播放页、歌词与评论
+- **音质与详情**：点击播放页音质徽章弹出当前流或本地文件的真实规格（格式、位深、采样率与当前生效音源），在线补位时清晰标明 `LX · ...` 来源。
+- **播放器三点菜单**：内置**切换音源**（自动 / 网易云官方 / 指定 LX 脚本，切换后从当前进度续播）和**切换歌词源**（自动 / 网易云 / 网易云仅原文 / LRCLIB 歌词库，切换后立即刷新）。
+- **歌曲评论区**：底部控制栏集成评论入口并实时显示评论数（1 万以下显示具体数字，1 万以上显示 `Xw+`），支持精彩热评、最新评论、引用回复与分页加载。
+- **逐字与多源歌词**：内置 LRCLIB 开放歌词库兜底、按歌曲独立记忆的时间轴微调（±0.1s / ±0.5s / 重置）与本地 `.lrc` 导入。
+- **智能切歌与缓存**：支持 AutoMix 智能衔接、在线听歌自动本地缓存与统一缓存空间管理。
+
+### 支持的音乐来源
+- **本地无损音乐**：支持 FLAC、WAV、ALAC、MP3、M4A、OGG 等格式，通过「文件」App 或隔空投送导入，自动解析内嵌标签与封面。
+- **网易云音乐与云盘**：内置网页登录（凭证仅存于系统钥匙串），同步个人歌单、每日推荐、喜爱歌曲与「我的音乐云盘」，云盘以原生歌单形式融入资料库。
+- **LX 自定义音源与多源搜索**：端内 JavaScriptCore 沙箱兼容洛雪音源脚本协议（`.js` / 在线 URL / 直接粘贴），无版权或 30 秒试听截断时自动补位，也可设为优先使用 LX；搜索页支持在**网易云 / LX · QQ / LX · 酷我 / LX · 网易云**之间直接切换搜索并播放。
 
 ## 从源码构建
 
-需要 Xcode 27 与 XcodeGen：
+需要 macOS、Xcode 27 与 XcodeGen：
 
 ```bash
 brew install xcodegen
@@ -44,28 +56,19 @@ xcodegen generate
 open NeoMusic.xcodeproj
 ```
 
-## 作者
-
-[wzyzy0v0](https://github.com/wzyzy0v0)
-
 ## 致谢
 
-- [NeoMusic](https://github.com/Fab1e2000/NeoMusic) — 本项目二改底座与原生播放体验（GPL-3.0）
+Melo iOS 用到了下面这些开源项目，也参考了不少前辈的设计思路，非常感谢各位作者：
+
+- [NeoMusic](https://github.com/Fab1e2000/NeoMusic) — 原生播放体验、本地无损解码与 AutoMix 实现（GPL-3.0）
 - [FrontAM](https://github.com/Fab1e2000/FrontAM) — 原生仿 Apple Music 界面组件
-- [Melo](https://github.com/wzyzy0v0/Melo-Music) — 桌面端多源音乐播放器与备份格式互通
+- [Melo](https://github.com/wzyzy0v0/Melo-Music) — 桌面端多源音乐播放器与跨端 JSON 备份互通
 - [LX Music](https://github.com/lyswhut/lx-music-desktop) — 自定义音源脚本协议参考
 - [LRCLIB](https://github.com/tranxuanthang/lrclib) — 开放歌词库
-- [XcodeGen](https://github.com/yonaskolb/XcodeGen) — 工程生成
-- [SideStore](https://github.com/SideStore/SideStore) — 自签安装与更新
-
-## 声明
-
-本项目是个人开发的非官方开源工具，与 Apple、网易云音乐及相关服务运营方无隶属、合作或授权关系。本项目不含任何受版权保护的音频内容或第三方音源脚本，在线功能需由使用者自行登录账号或导入合法脚本。
-
-账号凭证与本地数据仅保存在设备本地（凭证存于系统钥匙串），不上传至开发者服务器。第三方许可说明保留在项目相应许可文件中。
-
-如权利方认为本项目侵犯其合法权益，请通过 [GitHub Issues](https://github.com/wzyzy0v0/Melo-iOS/issues) 联系，开发者将及时处理。
+- [FFmpeg](https://ffmpeg.org/) / [TagLib](https://taglib.org/) / [Nuke](https://github.com/kean/Nuke) — 音频解码、标签解析与封面缓存
+- [LNPopupUI](https://github.com/LeoNatan/LNPopupUI) — 迷你播放条与全屏弹出转场
+- [XcodeGen](https://github.com/yonaskolb/XcodeGen) / [SideStore](https://github.com/SideStore/SideStore) — 工程生成与自签安装
 
 ## License
 
-[GNU GPL-3.0](./LICENSE)
+[GNU AGPL-3.0](./LICENSE)

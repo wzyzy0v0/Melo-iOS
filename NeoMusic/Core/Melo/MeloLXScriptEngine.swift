@@ -136,6 +136,7 @@ public final class MeloLXScriptEngine {
     public private(set) var sources: [MeloLXScriptMetadata] = []
     public private(set) var lastError: String?
     public private(set) var resolvedBadgesBySongID: [Int64: MeloLXResolvedBadge] = [:]
+    public private(set) var resolvedBadgesByTrackKey: [String: MeloLXResolvedBadge] = [:]
 
     public var isFallbackEnabled: Bool {
         didSet { UserDefaults.standard.set(isFallbackEnabled, forKey: Self.fallbackEnabledKey) }
@@ -171,12 +172,26 @@ public final class MeloLXScriptEngine {
         resolvedBadgesBySongID[songID]
     }
 
+    public func resolvedBadge(forTrackKey key: String) -> MeloLXResolvedBadge? {
+        resolvedBadgesByTrackKey[key]
+    }
+
     public func clearResolvedBadge(for songID: Int64) {
         resolvedBadgesBySongID.removeValue(forKey: songID)
+        resolvedBadgesByTrackKey.removeValue(forKey: "netease-song:\(songID)")
+    }
+
+    public func clearResolvedBadge(forTrackKey key: String) {
+        resolvedBadgesByTrackKey.removeValue(forKey: key)
     }
 
     public func recordResolvedBadge(_ badge: MeloLXResolvedBadge, for songID: Int64) {
         resolvedBadgesBySongID[songID] = badge
+        resolvedBadgesByTrackKey["netease-song:\(songID)"] = badge
+    }
+
+    public func recordResolvedBadge(_ badge: MeloLXResolvedBadge, forTrackKey key: String) {
+        resolvedBadgesByTrackKey[key] = badge
     }
 
     private func loadRegistry() {
@@ -267,14 +282,47 @@ public final class MeloLXScriptEngine {
         artist: String,
         album: String,
         preferredNeteaseLevel: String,
-        platform: String = "wy"
+        platform: String = "wy",
+        preferredScriptID: String? = nil
     ) async throws -> (url: URL, badge: MeloLXResolvedBadge) {
-        let enabled = sources.filter(\.isEnabled)
-        guard !enabled.isEmpty else {
-            throw MeloLXScriptError.noEnabledSource
+        let result = try await resolvePlayableURL(
+            trackKey: "netease-song:\(songID)",
+            rawID: String(songID),
+            title: title,
+            artist: artist,
+            album: album,
+            preferredNeteaseLevel: preferredNeteaseLevel,
+            platform: platform,
+            preferredScriptID: preferredScriptID
+        )
+        recordResolvedBadge(result.badge, for: songID)
+        return result
+    }
+
+    public func resolvePlayableURL(
+        trackKey: String,
+        rawID: String,
+        title: String,
+        artist: String,
+        album: String,
+        preferredNeteaseLevel: String,
+        platform: String = "wy",
+        preferredScriptID: String? = nil
+    ) async throws -> (url: URL, badge: MeloLXResolvedBadge) {
+        let candidatesSources: [MeloLXScriptMetadata]
+        if let preferredScriptID {
+            candidatesSources = sources.filter { $0.id == preferredScriptID }
+            guard !candidatesSources.isEmpty else {
+                throw MeloLXScriptError.invalidScript("所选 LX 脚本不存在或已被删除")
+            }
+        } else {
+            candidatesSources = sources.filter(\.isEnabled)
+            guard !candidatesSources.isEmpty else {
+                throw MeloLXScriptError.noEnabledSource
+            }
         }
         var errors: [String] = []
-        for meta in enabled {
+        for meta in candidatesSources {
             do {
                 let runtime = try runtime(for: meta)
                 let declared = await runtime.initializeIfNeeded()
@@ -282,7 +330,7 @@ public final class MeloLXScriptEngine {
                     sources[idx].supportedSources = declared
                     saveRegistry()
                 }
-                if !declared.isEmpty && declared[platform] == nil {
+                if preferredScriptID == nil && !declared.isEmpty && declared[platform] == nil {
                     continue
                 }
                 let candidates = MeloLXHeaderParser.qualityCandidates(
@@ -292,14 +340,14 @@ public final class MeloLXScriptEngine {
                 for q in candidates {
                     if let resolved = try? await runtime.requestMusicURL(
                         platform: platform,
-                        songID: String(songID),
+                        songID: rawID,
                         title: title,
                         artist: artist,
                         album: album,
                         quality: q
                     ) {
                         let badge = MeloLXResolvedBadge(scriptName: meta.name, qualityCode: q)
-                        recordResolvedBadge(badge, for: songID)
+                        recordResolvedBadge(badge, forTrackKey: trackKey)
                         return (resolved, badge)
                     }
                 }
@@ -376,6 +424,7 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
                             "songmid": songID,
                             "hash": songID,
                             "id": songID,
+                            "rid": songID,
                             "name": title,
                             "singer": artist,
                             "albumName": album,

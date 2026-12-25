@@ -93,21 +93,112 @@ extension AppContainer {
                     case .lossless: .lossless
                     case .hiRes: .hiRes
                 }
-                if let parsed = OnlineSongIdentity.parse(id),
-                   let lxBadge = MeloLXScriptEngine.shared.resolvedBadge(for: parsed.song) {
+                if let lxBadge = MeloLXScriptEngine.shared.resolvedBadge(forTrackKey: id)
+                    ?? OnlineSongIdentity.parse(id).flatMap({ MeloLXScriptEngine.shared.resolvedBadge(for: $0.song) }) {
                     return PlayerAudioQuality(
                         title: "LX · \(lxBadge.qualityLabel)",
                         detail: "补充音源 · \(lxBadge.scriptName)",
                         kind: kind
                     )
                 }
-                return PlayerAudioQuality(title: quality.title, kind: kind)
+                let fallbackDetail: String = switch quality {
+                case .hiRes: "网易云音乐 · Hi-Res 母带"
+                case .lossless: "网易云音乐 · FLAC 无损"
+                case .high: "网易云音乐 · 320 kbps 极高"
+                case .standard: "网易云音乐 · 标准音质"
+                }
+                if let loadedURL = self.player.loadedAudioFileURL,
+                   let specs = PlayerAudioQuality.localFile(loadedURL, detail: nil) {
+                    let specText = [specs.title, specs.detail].compactMap { $0 }.joined(separator: " · ")
+                    return PlayerAudioQuality(
+                        title: quality.title,
+                        detail: specText.isEmpty ? fallbackDetail : "网易云音乐 · \(specText)",
+                        kind: kind
+                    )
+                }
+                return PlayerAudioQuality(title: quality.title, detail: fallbackDetail, kind: kind)
             }, openAudioQualitySettings: openAudioQualitySettings, playSimilar: { track in
                 guard let song = self.playerSimilarSong(id: track.id) else { return }
                 self.playSimilarSongs?(song)
             }, canPlaySimilar: { track in
                 guard let song = self.playerSimilarSong(id: track.id) else { return false }
                 return self.supportsSimilarSongs?(song) == true
+            }, extraSubmenus: { track in
+                var menus: [PlayerMenuSubmenu] = []
+                let parsedNetease = OnlineSongIdentity.parse(track.id)
+                let isLXTrack = track.id.hasPrefix("lx:")
+                if parsedNetease != nil || isLXTrack {
+                    let overrideKey = parsedNetease.map { "netease-song:\($0.song)" } ?? track.id
+                    let currentChoice = MeloAudioSourceOverrideStore.shared.choice(for: overrideKey)
+                    var sourceItems: [PlayerMenuSubmenuItem] = [
+                        .init(id: "audio-auto", title: "自动（默认）", isSelected: currentChoice == .auto) { [weak self] in
+                            guard let self else { return }
+                            MeloAudioSourceOverrideStore.shared.setChoice(.auto, for: overrideKey)
+                            self.toasts.show(.info("已切回自动音源"))
+                            self.player.reloadCurrentResource { message in
+                                self.toasts.show(.error("切换音源失败：\(message)"))
+                            }
+                        }
+                    ]
+                    if parsedNetease != nil {
+                        sourceItems.append(
+                            .init(id: "audio-netease", title: "网易云官方", isSelected: currentChoice == .netease) { [weak self] in
+                                guard let self else { return }
+                                MeloAudioSourceOverrideStore.shared.setChoice(.netease, for: overrideKey)
+                                self.toasts.show(.info("已切换至网易云官方"))
+                                self.player.reloadCurrentResource { message in
+                                    self.toasts.show(.error("切换音源失败：\(message)"))
+                                }
+                            }
+                        )
+                    }
+                    for script in MeloLXScriptEngine.shared.sources {
+                        let choice = MeloAudioSourceChoice.lxScript(id: script.id)
+                        sourceItems.append(
+                            .init(id: "audio-lx-\(script.id)", title: "LX · \(script.name)", isSelected: currentChoice == choice) { [weak self] in
+                                guard let self else { return }
+                                MeloAudioSourceOverrideStore.shared.setChoice(choice, for: overrideKey)
+                                self.toasts.show(.info("已切换至 LX · \(script.name)"))
+                                self.player.reloadCurrentResource { message in
+                                    self.toasts.show(.error("切换音源失败：\(message)"))
+                                }
+                            }
+                        )
+                    }
+                    menus.append(
+                        PlayerMenuSubmenu(
+                            id: "switch-audio-source",
+                            title: "切换音源",
+                            systemImage: "antenna.radiowaves.left.and.right",
+                            items: sourceItems
+                        )
+                    )
+                }
+                let currentLyricsChoice = MeloLyricsSourceOverrideStore.shared.choice(for: track.id)
+                let lyricsItems = MeloLyricsSourceChoice.allCases.map { option in
+                    PlayerMenuSubmenuItem(
+                        id: "lyrics-\(option.rawValue)",
+                        title: option.title,
+                        isSelected: currentLyricsChoice == option
+                    ) { [weak self] in
+                        guard let self else { return }
+                        MeloLyricsSourceOverrideStore.shared.setChoice(option, for: track.id)
+                        self.toasts.show(.info("歌词源已切换为「\(option.title)」"))
+                        Task { @MainActor in
+                            await self.referenceLibrary.reader.invalidate(trackID: track.id)
+                            self.referenceLibrary.contentRevision &+= 1
+                        }
+                    }
+                }
+                menus.append(
+                    PlayerMenuSubmenu(
+                        id: "switch-lyrics-source",
+                        title: "切换歌词源",
+                        systemImage: "text.quote",
+                        items: lyricsItems
+                    )
+                )
+                return menus
             })
     }
 

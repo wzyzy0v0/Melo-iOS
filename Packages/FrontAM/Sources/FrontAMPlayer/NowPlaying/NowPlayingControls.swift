@@ -1,0 +1,875 @@
+// Direct source port from MeloX (GPL-3.0), b8bc60f.
+import SwiftUI
+
+struct NowPlayingHighlightTiming {
+    let duration: TimeInterval
+    let delay: TimeInterval
+    let easesOutOnly: Bool
+
+    var animation: Animation {
+        (easesOutOnly ? Animation.easeOut(duration: duration) : .easeInOut(duration: duration)).delay(delay)
+    }
+}
+
+struct NowPlayingHighlightFeedback {
+    let press: NowPlayingHighlightTiming
+    let release: NowPlayingHighlightTiming
+
+    func timing(highlighted: Bool) -> NowPlayingHighlightTiming { highlighted ? press : release }
+}
+
+enum NowPlayingProgressFeedbackSpec {
+    static let restBarHeight: CGFloat = 7
+    static let pressedBarHeight: CGFloat = 50.0 / 3.0
+    static let pressedHorizontalScale: CGFloat = 1064.0 / 1014.0
+    static let pressedTimeVerticalOffset: CGFloat = 9.41 / 3.0
+    static let pressSpring = Animation.spring(Spring(response: 0.38, dampingRatio: 0.73))
+    static let releaseSpring = Animation.spring(Spring(response: 0.41, dampingRatio: 0.61))
+    static let progressHighlight = NowPlayingHighlightFeedback(
+        press: NowPlayingHighlightTiming(duration: 0.14, delay: 0, easesOutOnly: false),
+        release: NowPlayingHighlightTiming(duration: 0.15, delay: 0.05, easesOutOnly: true)
+    )
+    static let volumeHighlight = NowPlayingHighlightFeedback(
+        press: NowPlayingHighlightTiming(duration: 0.09, delay: 0, easesOutOnly: false),
+        release: NowPlayingHighlightTiming(duration: 0.13, delay: 0.08, easesOutOnly: true)
+    )
+    static let volumeInertiaTimeConstant: TimeInterval = 0.082
+    static let volumeInertiaStopVelocity: Float = 0.015
+    static let volumeMinimumFlickVelocity: Float = 0.15
+}
+
+@MainActor @Observable
+final class NowPlayingProgressInteraction {
+    var isPressed = false
+    var scrubbingProgress: TimeInterval?
+    var committedSeekProgress: TimeInterval?
+    var committedSeekDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var committedSeekClearTask: Task<Void, Never>?
+
+    func displayProgress(live: TimeInterval) -> TimeInterval {
+        if let scrubbingProgress { return scrubbingProgress }
+        if let committed = committedSeekProgress, let deadline = committedSeekDeadline {
+            if abs(live - committed) <= 1.0 || ContinuousClock.now >= deadline {
+                return live
+            }
+            return committed
+        }
+        return live
+    }
+
+    var isAwaitingCommittedSeek: Bool {
+        guard let deadline = committedSeekDeadline, committedSeekProgress != nil else { return false }
+        return ContinuousClock.now < deadline
+    }
+
+    func isAwaitingCommittedSeek(live: TimeInterval) -> Bool {
+        guard let committed = committedSeekProgress, let deadline = committedSeekDeadline else { return false }
+        return abs(live - committed) > 1.0 && ContinuousClock.now < deadline
+    }
+
+    func commitSeek(to value: TimeInterval, timeout: Duration = .milliseconds(600)) {
+        committedSeekClearTask?.cancel()
+        committedSeekProgress = value
+        committedSeekDeadline = ContinuousClock.now.advanced(by: timeout)
+        committedSeekClearTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.clearCommittedSeek()
+        }
+    }
+
+    func clearCommittedSeek() {
+        committedSeekClearTask?.cancel()
+        committedSeekClearTask = nil
+        committedSeekProgress = nil
+        committedSeekDeadline = nil
+    }
+
+    func resetForTrackChange() {
+        isPressed = false
+        scrubbingProgress = nil
+        clearCommittedSeek()
+    }
+}
+
+struct NowPlayingProgressControl: View {
+    @Environment(PlayerState.self) private var player
+    @Environment(PlayerActions.self) private var actions
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.nowPlayingControlScale) private var controlScale
+    @ScaledMetric(relativeTo: .caption2) private var timeFontSize: CGFloat = 12.5
+
+    @Environment(\.nowPlayingLayout) private var layout
+    @Environment(NowPlayingProgressInteraction.self) private var sharedInteraction: NowPlayingProgressInteraction?
+    @State private var localInteraction = NowPlayingProgressInteraction()
+    let song: PlayerTrack
+
+    private var effectiveTimeFontSize: CGFloat { timeFontSize * controlScale }
+
+    private var interaction: NowPlayingProgressInteraction {
+        sharedInteraction ?? localInteraction
+    }
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(spacing: 8) {
+                progressSlider(allowsSpatialExpansion: false)
+                timeLabels(allowsSpatialExpansion: false)
+                progressStatus(allowsSpatialExpansion: false)
+                    .frame(maxWidth: .infinity)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            referenceLayout
+        }
+    }
+
+    private var referenceLayout: some View {
+        GeometryReader { proxy in
+            let s = controlScale
+            let timeOffset: CGFloat = 10.5 * s * (layout.hasSeparateControls ? 1 : layout.verticalScale)
+            let sliderWidth = layout.hasSeparateControls ? proxy.size.width : layout.width(338)
+            let labelsWidth = layout.hasSeparateControls ? proxy.size.width : layout.width(337.5)
+            ZStack {
+            progressSlider(allowsSpatialExpansion: true)
+            .frame(width: sliderWidth)
+            .position(x: proxy.size.width / 2, y: 26 * s - timeOffset)
+
+            timeLabels(allowsSpatialExpansion: true)
+            .frame(width: labelsWidth, height: timeLineHeight)
+            .overlay { progressStatus(allowsSpatialExpansion: true) }
+            .position(x: proxy.size.width / 2, y: 26 * s + timeOffset + (timeLineHeight - 18 * s) / 2)
+            }
+        }
+        .frame(height: timeLineHeight + 34 * controlScale)
+    }
+
+    private func progressSlider(allowsSpatialExpansion: Bool) -> some View {
+        NowPlayingProgressSliderView(
+            fallbackDuration: song.duration,
+            interaction: interaction,
+            allowsSpatialExpansion: allowsSpatialExpansion
+        )
+    }
+
+    private func timeLabels(allowsSpatialExpansion: Bool) -> some View {
+        NowPlayingTimeLabels(
+            fontSize: effectiveTimeFontSize,
+            interaction: interaction,
+            allowsSpatialExpansion: allowsSpatialExpansion
+        )
+    }
+
+    private var timeLineHeight: CGFloat { max(18 * controlScale, effectiveTimeFontSize * 1.3) }
+
+    private func progressStatus(allowsSpatialExpansion: Bool) -> some View {
+        NowPlayingProgressStatusView(
+            interaction: interaction,
+            allowsSpatialExpansion: allowsSpatialExpansion
+        ) {
+            Group {
+                if player.issue != nil {
+                    Image(systemName: "exclamationmark.circle")
+                        .nowPlayingPlusLighter(NowPlayingVisualHierarchy.audioQualityTextOpacity)
+                } else {
+                    NowPlayingAudioQualityControl(
+                        quality: actions.audioQuality(for: song),
+                        openAudioQualitySettings: actions.canOpenAudioQualitySettings
+                            ? { actions.openAudioQualitySettings() } : nil
+                    )
+                    .accessibilityIdentifier("player.audioQuality")
+                }
+            }
+            .font(.system(size: effectiveTimeFontSize, weight: .medium).monospacedDigit())
+        }
+    }
+
+}
+
+struct NowPlayingCapsuleTrack: View {
+    let fraction: CGFloat
+    let baseWidth: CGFloat
+    let isPressed: Bool
+    let allowsSpatialExpansion: Bool
+    let highlightFeedback: NowPlayingHighlightFeedback
+    var filledOpacity: Double = NowPlayingVisualHierarchy.progressFilledOpacity
+    var filledActiveOpacity: Double = NowPlayingVisualHierarchy.progressFilledActiveOpacity
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.nowPlayingControlScale) private var controlScale
+
+    var body: some View {
+        let expandsSpatially = isPressed && allowsSpatialExpansion && !accessibilityReduceMotion
+        let spatialAnimation: Animation? = accessibilityReduceMotion
+            ? nil
+            : (isPressed ? NowPlayingProgressFeedbackSpec.pressSpring : NowPlayingProgressFeedbackSpec.releaseSpring)
+        let highlightAnimation: Animation? = accessibilityReduceMotion
+            ? nil
+            : highlightFeedback.timing(highlighted: isPressed).animation
+        let currentHeight = (expandsSpatially
+            ? NowPlayingProgressFeedbackSpec.pressedBarHeight
+            : NowPlayingProgressFeedbackSpec.restBarHeight) * controlScale
+        let clampedFraction = min(max(fraction, 0), 1)
+        let deltaOpacity = max(0, (isPressed ? filledActiveOpacity : filledOpacity) - NowPlayingVisualHierarchy.trackUnfilledOpacity)
+
+        ZStack(alignment: .leading) {
+            Capsule(style: .circular)
+                .fill(.white.opacity(NowPlayingVisualHierarchy.trackUnfilledOpacity))
+                .blendMode(.plusLighter)
+
+            Capsule(style: .circular)
+                .fill(.white)
+                .animation(spatialAnimation, value: isPressed)
+                .opacity(deltaOpacity)
+                .animation(highlightAnimation, value: isPressed)
+                .mask(alignment: .leading) {
+                    Rectangle()
+                        .frame(width: baseWidth * clampedFraction)
+                }
+                .blendMode(.plusLighter)
+        }
+        .frame(width: baseWidth, height: currentHeight)
+        .animation(spatialAnimation, value: isPressed)
+        .scaleEffect(x: expandsSpatially ? NowPlayingProgressFeedbackSpec.pressedHorizontalScale : 1, y: 1)
+        .animation(spatialAnimation, value: isPressed)
+    }
+}
+
+private struct NowPlayingProgressSliderView: View {
+    let fallbackDuration: TimeInterval
+    let interaction: NowPlayingProgressInteraction
+    let allowsSpatialExpansion: Bool
+    @Environment(PlayerState.self) private var player
+    @Environment(\.playerVisualsActive) private var visualsActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let anchor = player.presentedProgressTimeline
+        let maximum = anchor.duration > 0 ? anchor.duration : max(player.presentedArtworkTrack?.duration ?? fallbackDuration, 1)
+        let animatesLive = anchor.rate > 0 && visualsActive && interaction.scrubbingProgress == nil
+
+        GeometryReader { proxy in
+            ZStack {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animatesLive)) { _ in
+                    let displayProgress = interaction.displayProgress(live: anchor.elapsed())
+                    let fraction = maximum > 0 ? CGFloat(displayProgress / maximum) : 0
+                    let displayed = player.visualHandoff.flatMap { handoff -> CGFloat? in
+                        guard !reduceMotion, !interaction.isPressed, interaction.scrubbingProgress == nil else { return nil }
+                        return CGFloat(handoff.progressFraction(toward: Double(fraction), at: ProcessInfo.processInfo.systemUptime))
+                    } ?? fraction
+                    NowPlayingCapsuleTrack(
+                        fraction: displayed,
+                        baseWidth: proxy.size.width,
+                        isPressed: interaction.isPressed,
+                        allowsSpatialExpansion: allowsSpatialExpansion,
+                        highlightFeedback: NowPlayingProgressFeedbackSpec.progressHighlight
+                    )
+                }
+                NowPlayingProgressSlider(maximum: maximum, interaction: interaction)
+                    .frame(width: proxy.size.width, height: 43)
+            }
+            .frame(width: proxy.size.width, height: 43)
+        }
+        .frame(height: 43)
+    }
+}
+
+private struct NowPlayingProgressStatusView<Content: View>: View {
+    let interaction: NowPlayingProgressInteraction
+    let allowsSpatialExpansion: Bool
+    let content: Content
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+
+    init(
+        interaction: NowPlayingProgressInteraction,
+        allowsSpatialExpansion: Bool,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.interaction = interaction
+        self.allowsSpatialExpansion = allowsSpatialExpansion
+        self.content = content()
+    }
+
+    var body: some View {
+        let isPressed = interaction.isPressed
+        let expandsSpatially = isPressed && allowsSpatialExpansion && !accessibilityReduceMotion
+        let spatialAnimation: Animation? = accessibilityReduceMotion
+            ? nil
+            : (isPressed ? NowPlayingProgressFeedbackSpec.pressSpring : NowPlayingProgressFeedbackSpec.releaseSpring)
+
+        content
+            .scaleEffect(expandsSpatially ? NowPlayingProgressFeedbackSpec.pressedHorizontalScale : 1)
+            .animation(spatialAnimation, value: isPressed)
+    }
+}
+
+private struct NowPlayingProgressSlider: UIViewRepresentable {
+    let maximum: TimeInterval
+    let interaction: NowPlayingProgressInteraction
+    @Environment(PlayerState.self) private var player
+
+    func makeCoordinator() -> Coordinator { Coordinator(player: player, interaction: interaction) }
+
+    func makeUIView(context: Context) -> NowPlayingScrubbingSlider {
+        let slider = NowPlayingScrubbingSlider()
+        slider.onHighlightChanged = { [interaction] highlighted in
+            interaction.isPressed = highlighted
+        }
+        slider.currentAccessibilityProgress = { [weak coordinator = context.coordinator] in
+            coordinator?.accessibilityProgress()
+        }
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.begin(_:)), for: .touchDown)
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.end(_:)),
+                         for: [.touchUpInside, .touchUpOutside])
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.cancel(_:)), for: .touchCancel)
+        slider.accessibilityLabel = "播放进度"
+        return slider
+    }
+
+    func updateUIView(_ slider: NowPlayingScrubbingSlider, context: Context) {
+        context.coordinator.player = player
+        context.coordinator.interaction = interaction
+        slider.onHighlightChanged = { [interaction] highlighted in
+            interaction.isPressed = highlighted
+        }
+        slider.maximumValue = Float(maximum)
+        let trackToken = player.presentedProgressTrackToken
+        if context.coordinator.lastTrackToken != trackToken {
+            let shouldReset = context.coordinator.lastTrackToken.shouldResetInteraction(transitioningTo: trackToken)
+            context.coordinator.lastTrackToken = trackToken
+            if shouldReset {
+                context.coordinator.resetForTrackChange(slider: slider)
+            }
+        }
+        let liveProgress = player.presentedProgressTimeline.elapsed()
+        if !slider.isTracking && !context.coordinator.isEditing {
+            let displayProgress = context.coordinator.resolvedExternalProgress(from: liveProgress)
+            slider.value = Float(min(displayProgress, maximum))
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: NowPlayingScrubbingSlider, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 338, height: 43)
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var player: PlayerState
+        var interaction: NowPlayingProgressInteraction
+        var lastTrackToken: PresentedProgressTrackToken
+        private let scrub = NowPlayingProgressScrub()
+        private var hasDraggedValue = false
+        private var pendingSeekTarget: Double?
+        private var pendingSeekDeadline: ContinuousClock.Instant?
+        var isEditing: Bool { scrub.isEditing }
+
+        init(player: PlayerState, interaction: NowPlayingProgressInteraction) {
+            self.player = player
+            self.interaction = interaction
+            self.lastTrackToken = player.presentedProgressTrackToken
+        }
+
+        func resetForTrackChange(slider: NowPlayingScrubbingSlider) {
+            hasDraggedValue = false
+            pendingSeekTarget = nil
+            pendingSeekDeadline = nil
+            scrub.setEditing(false)
+            interaction.resetForTrackChange()
+            slider.cancelTracking(with: nil)
+        }
+
+        func resolvedExternalProgress(from liveProgress: Double) -> Double {
+            guard let target = pendingSeekTarget, let deadline = pendingSeekDeadline else {
+                return liveProgress
+            }
+            if abs(liveProgress - target) <= 1.0 || ContinuousClock.now >= deadline {
+                pendingSeekTarget = nil
+                pendingSeekDeadline = nil
+                return liveProgress
+            }
+            return target
+        }
+
+        @objc func begin(_ slider: NowPlayingScrubbingSlider) {
+            scrub.setEditing(true)
+            hasDraggedValue = false
+            if let target = pendingSeekTarget, let deadline = pendingSeekDeadline, ContinuousClock.now < deadline {
+                slider.syncDragBaseline(to: Float(target))
+            } else if player.presentedProgressTimeline.rate > 0 {
+                slider.syncDragBaseline(to: Float(min(player.presentedProgressTimeline.elapsed(), Double(slider.maximumValue))))
+            }
+        }
+
+        @objc func end(_ slider: NowPlayingScrubbingSlider) {
+            if hasDraggedValue {
+                commitSeek(Double(slider.value))
+            }
+            hasDraggedValue = false
+            scrub.setEditing(false)
+            interaction.scrubbingProgress = nil
+        }
+
+        @objc func cancel(_ slider: NowPlayingScrubbingSlider) {
+            hasDraggedValue = false
+            scrub.setEditing(false)
+            interaction.scrubbingProgress = nil
+            interaction.isPressed = false
+            let liveProgress = player.presentedProgressTimeline.elapsed()
+            slider.value = Float(min(liveProgress, Double(slider.maximumValue)))
+        }
+
+        @objc func changed(_ slider: NowPlayingScrubbingSlider) {
+            if slider.isTracking {
+                let value = Double(slider.value)
+                scrub.setEditing(true)
+                hasDraggedValue = true
+                pendingSeekTarget = nil
+                pendingSeekDeadline = nil
+                interaction.clearCommittedSeek()
+                interaction.scrubbingProgress = value
+            } else {
+                scrub.setEditing(true)
+                if slider.isAdjustingAccessibility {
+                    commitSeek(Double(slider.value))
+                } else {
+                    scrub.propose(Double(slider.value)) { player.seekPresentedProgress(to: $0) }
+                }
+                scrub.setEditing(false)
+                interaction.scrubbingProgress = nil
+            }
+        }
+
+        func accessibilityProgress() -> TimeInterval {
+            let live = player.presentedProgressTimeline.elapsed()
+            guard !lastTrackToken.shouldResetInteraction(transitioningTo: player.presentedProgressTrackToken) else { return live }
+            if let scrubbingProgress = interaction.scrubbingProgress { return scrubbingProgress }
+            return resolvedExternalProgress(from: live)
+        }
+
+        private func commitSeek(_ value: Double) {
+            let timeout: Duration = .milliseconds(600)
+            let deadline = ContinuousClock.now.advanced(by: timeout)
+            pendingSeekTarget = value
+            pendingSeekDeadline = deadline
+            interaction.commitSeek(to: value, timeout: timeout)
+            scrub.propose(value) { player.seekPresentedProgress(to: $0) }
+        }
+    }
+}
+
+final class NowPlayingScrubbingSlider: UIControl {
+    static let clearTrackImage = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+    var onHighlightChanged: ((Bool) -> Void)?
+    var currentAccessibilityProgress: (() -> TimeInterval?)?
+    private(set) var isTrackHighlighted = false
+    private(set) var isAdjustingAccessibility = false
+
+    var value: Float = 0 {
+        didSet {
+            let clamped = min(max(value, 0), max(maximumValue, 0))
+            if value != clamped { value = clamped }
+        }
+    }
+    var maximumValue: Float = 1 {
+        didSet {
+            if maximumValue < 0 { maximumValue = 0 }
+            if value > maximumValue { value = maximumValue }
+        }
+    }
+
+    private var dragStartX: CGFloat = 0
+    private var dragStartValue: Float = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = false
+        isAccessibilityElement = true
+        accessibilityTraits = .adjustable
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func setValue(_ newValue: Float, animated: Bool) {
+        value = newValue
+    }
+
+    func syncDragBaseline(to baseline: Float) {
+        value = baseline
+        dragStartValue = value
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        dragStartX = touch.location(in: self).x
+        dragStartValue = value
+        updateTrackHighlight(true)
+        return true
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        let width = max(bounds.width, 1)
+        let deltaX = touch.location(in: self).x - dragStartX
+        let deltaValue = Float(deltaX / width) * maximumValue
+        let nextValue = min(max(dragStartValue + deltaValue, 0), maximumValue)
+        if abs(nextValue - value) > 0.0001 {
+            value = nextValue
+            sendActions(for: .valueChanged)
+        }
+        return true
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        if let touch {
+            let width = max(bounds.width, 1)
+            let deltaX = touch.location(in: self).x - dragStartX
+            let deltaValue = Float(deltaX / width) * maximumValue
+            let nextValue = min(max(dragStartValue + deltaValue, 0), maximumValue)
+            if abs(nextValue - value) > 0.0001 {
+                value = nextValue
+                sendActions(for: .valueChanged)
+            }
+        }
+        updateTrackHighlight(false)
+        super.endTracking(touch, with: event)
+    }
+
+    override func cancelTracking(with event: UIEvent?) {
+        updateTrackHighlight(false)
+        super.cancelTracking(with: event)
+    }
+
+    override var accessibilityValue: String? {
+        get { "\(formatPlaybackTime(accessibilityProgress))，共 \(formatPlaybackTime(Double(maximumValue)))" }
+        set { super.accessibilityValue = newValue }
+    }
+
+    private var accessibilityProgress: TimeInterval { currentAccessibilityProgress?() ?? Double(value) }
+
+    override func accessibilityIncrement() {
+        let step = max(maximumValue * 0.05, 5)
+        adjustAccessibilityValue(by: step)
+    }
+
+    override func accessibilityDecrement() {
+        let step = max(maximumValue * 0.05, 5)
+        adjustAccessibilityValue(by: -step)
+    }
+
+    private func adjustAccessibilityValue(by delta: Float) {
+        isAdjustingAccessibility = true
+        defer { isAdjustingAccessibility = false }
+        value = min(max(Float(accessibilityProgress) + delta, 0), maximumValue)
+        sendActions(for: .valueChanged)
+    }
+
+    func setTrackHighlightedForTesting(_ highlighted: Bool) {
+        updateTrackHighlight(highlighted)
+    }
+
+    private func updateTrackHighlight(_ highlighted: Bool) {
+        guard isTrackHighlighted != highlighted else { return }
+        isTrackHighlighted = highlighted
+        onHighlightChanged?(highlighted)
+    }
+}
+
+private struct NowPlayingTimeLabels: View {
+    let fontSize: CGFloat
+    let interaction: NowPlayingProgressInteraction
+    let allowsSpatialExpansion: Bool
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.nowPlayingLayout) private var layout
+    @Environment(\.playerVisualsActive) private var visualsActive
+    @Environment(PlayerState.self) private var player
+
+    var body: some View {
+        let anchor = player.presentedProgressTimeline
+        let animatesLive = anchor.rate > 0 && visualsActive && interaction.scrubbingProgress == nil
+
+        TimelineView(.animation(minimumInterval: 0.5, paused: !animatesLive)) { _ in
+            labelsBody(liveProgress: anchor.elapsed(), totalDuration: anchor.duration > 0 ? anchor.duration : player.duration)
+        }
+    }
+
+    private func labelsBody(liveProgress: TimeInterval, totalDuration: TimeInterval) -> some View {
+        let isPressed = interaction.isPressed
+        let expandsSpatially = isPressed && allowsSpatialExpansion && !accessibilityReduceMotion
+        let spatialAnimation: Animation? = accessibilityReduceMotion
+            ? nil
+            : (isPressed ? NowPlayingProgressFeedbackSpec.pressSpring : NowPlayingProgressFeedbackSpec.releaseSpring)
+        let currentProgress = interaction.displayProgress(live: liveProgress)
+        let elapsedText = formatPlaybackTime(currentProgress)
+        let remainingText = "−\(formatPlaybackTime(max(totalDuration - currentProgress, 0)))"
+
+        return HStack {
+            Text(elapsedText)
+            Spacer()
+            Text(remainingText)
+        }
+        .font(.system(size: fontSize, weight: .medium).monospacedDigit())
+        .nowPlayingPlusLighter(
+            isPressed ? NowPlayingVisualHierarchy.timeLabelActiveOpacity : NowPlayingVisualHierarchy.timeLabelOpacity
+        )
+        .animation(
+            accessibilityReduceMotion
+                ? nil : NowPlayingProgressFeedbackSpec.progressHighlight.timing(highlighted: isPressed).animation,
+            value: isPressed
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scaleEffect(expandsSpatially ? NowPlayingProgressFeedbackSpec.pressedHorizontalScale : 1)
+        .offset(y: expandsSpatially ? NowPlayingProgressFeedbackSpec.pressedTimeVerticalOffset * layout.verticalScale : 0)
+        .animation(spatialAnimation, value: isPressed)
+    }
+}
+
+private func formatPlaybackTime(_ value: TimeInterval) -> String {
+    guard value.isFinite else { return "0:00" }
+    let seconds = max(0, Int(value))
+    return String(format: "%d:%02d", seconds / 60, seconds % 60)
+}
+
+@MainActor final class NowPlayingProgressScrub {
+    private(set) var isEditing = false
+
+    func setEditing(_ editing: Bool) {
+        isEditing = editing
+    }
+
+    func propose(_ value: Double, seek: (Double) -> Void) {
+        guard isEditing, value.isFinite else { return }
+        seek(value)
+    }
+}
+
+struct NowPlayingTransportControls: View {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(PlayerState.self) private var player
+
+    @Environment(\.nowPlayingLayout) private var layout
+
+    @State private var previousTrigger = 0
+    @State private var nextTrigger = 0
+
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+
+            Button {
+                previousTrigger += 1
+                player.previous()
+            } label: {
+                NowPlayingSkipIcon(
+                    direction: .backward,
+                    trigger: previousTrigger,
+                    reducesMotion: accessibilityReduceMotion
+                )
+                .nowPlayingPrimary()
+                .frame(width: 40.67, height: 27.39)
+                .offset(y: -0.5)
+                    .frame(width: 64, height: 64)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(
+                NowPlayingTransportButtonStyle(
+                    reducesMotion: accessibilityReduceMotion
+                )
+            )
+            .accessibilityLabel("上一首")
+            .position(x: layout.x(94.25), y: 41)
+
+            Button {
+                player.togglePlayback()
+            } label: {
+                NowPlayingPlayPauseIcon(
+                    isPlaying: player.isPlaying,
+                    reducesMotion: accessibilityReduceMotion
+                )
+                .nowPlayingPrimary()
+                .frame(width: 32, height: 40)
+                .frame(width: 64, height: 64)
+                .contentShape(.circle)
+            }
+            .buttonStyle(
+                NowPlayingTransportButtonStyle(
+                    reducesMotion: accessibilityReduceMotion,
+                    springsBack: true
+                )
+            )
+            .accessibilityLabel(
+                player.isPlaying
+                    ? "暂停"
+                    : "播放"
+            )
+            .position(x: proxy.size.width / 2, y: 41)
+
+            Button {
+                nextTrigger += 1
+                player.next()
+            } label: {
+                NowPlayingSkipIcon(
+                    direction: .forward,
+                    trigger: nextTrigger,
+                    reducesMotion: accessibilityReduceMotion
+                )
+                .nowPlayingPrimary()
+                .frame(width: 40.67, height: 27.39)
+                .offset(y: -0.5)
+                    .frame(width: 64, height: 64)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(
+                NowPlayingTransportButtonStyle(
+                    reducesMotion: accessibilityReduceMotion
+                )
+            )
+            .accessibilityLabel("下一首")
+            .disabled(!player.canPlayNext)
+            .position(x: layout.x(307.75), y: 41)
+            }
+        }
+        .frame(height: 82)
+    }
+}
+
+struct NowPlayingPadTransportControls: View {
+    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @Environment(\.nowPlayingControlScale) private var controlScale
+    @Environment(PlayerState.self) private var player
+
+    @State private var previousTrigger = 0
+    @State private var nextTrigger = 0
+
+    var body: some View {
+        let s = controlScale
+        HStack(spacing: 0) {
+            modeButton(
+                systemImage: "shuffle",
+                isSelected: player.isShuffled,
+                accessibilityLabel: playerText("随机播放")
+            ) {
+                player.toggleShuffle()
+            }
+
+            Spacer(minLength: 8 * s)
+
+            Button {
+                previousTrigger += 1
+                player.previous()
+            } label: {
+                NowPlayingSkipIcon(
+                    direction: .backward,
+                    trigger: previousTrigger,
+                    reducesMotion: accessibilityReduceMotion
+                )
+                .nowPlayingPrimary()
+                .frame(width: 36 * s, height: 24.2 * s)
+                .offset(y: -0.5 * s)
+                .frame(width: 52 * s, height: 52 * s)
+                .contentShape(.circle)
+            }
+            .buttonStyle(
+                NowPlayingTransportButtonStyle(
+                    reducesMotion: accessibilityReduceMotion,
+                    diameter: 52 * s
+                )
+            )
+            .accessibilityLabel("上一首")
+
+            Spacer(minLength: 8 * s)
+
+            Button {
+                player.togglePlayback()
+            } label: {
+                NowPlayingPlayPauseIcon(
+                    isPlaying: player.isPlaying,
+                    reducesMotion: accessibilityReduceMotion
+                )
+                .nowPlayingPrimary()
+                .frame(width: 28 * s, height: 35 * s)
+                .frame(width: 56 * s, height: 56 * s)
+                .contentShape(.circle)
+            }
+            .buttonStyle(
+                NowPlayingTransportButtonStyle(
+                    reducesMotion: accessibilityReduceMotion,
+                    springsBack: true,
+                    diameter: 56 * s
+                )
+            )
+            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+
+            Spacer(minLength: 8 * s)
+
+            Button {
+                nextTrigger += 1
+                player.next()
+            } label: {
+                NowPlayingSkipIcon(
+                    direction: .forward,
+                    trigger: nextTrigger,
+                    reducesMotion: accessibilityReduceMotion
+                )
+                .nowPlayingPrimary()
+                .frame(width: 36 * s, height: 24.2 * s)
+                .offset(y: -0.5 * s)
+                .frame(width: 52 * s, height: 52 * s)
+                .contentShape(.circle)
+            }
+            .buttonStyle(
+                NowPlayingTransportButtonStyle(
+                    reducesMotion: accessibilityReduceMotion,
+                    diameter: 52 * s
+                )
+            )
+            .accessibilityLabel("下一首")
+            .disabled(!player.canPlayNext)
+
+            Spacer(minLength: 8 * s)
+
+            modeButton(
+                systemImage: player.repeatMode.systemImage,
+                isSelected: player.repeatMode != .off,
+                accessibilityLabel: player.repeatMode.accessibilityTitle
+            ) {
+                player.cycleRepeatMode()
+            }
+        }
+        .frame(maxWidth: 380 * s)
+        .frame(maxWidth: .infinity)
+        .frame(height: 56 * s)
+    }
+
+    private func modeButton(
+        systemImage: String,
+        isSelected: Bool,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let s = controlScale
+        return Button(action: action) {
+            Group {
+                if isSelected {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 16 * s, weight: .semibold))
+                        .nowPlayingPrimary()
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 16 * s, weight: .semibold))
+                        .nowPlayingPlusLighter(NowPlayingVisualHierarchy.bottomButtonUnselectedOpacity)
+                }
+            }
+            .contentTransition(.symbolEffect(.replace.downUp.wholeSymbol))
+            .frame(width: 44 * s, height: 40 * s)
+            .contentShape(.rect)
+            .animation(accessibilityReduceMotion ? nil : .easeOut(duration: 0.15), value: isSelected)
+        }
+        .buttonStyle(
+            NowPlayingTransportButtonStyle(
+                reducesMotion: accessibilityReduceMotion,
+                springsBack: true,
+                diameter: 42 * s
+            )
+        )
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}

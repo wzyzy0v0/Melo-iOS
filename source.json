@@ -1,8 +1,8 @@
 {
   "name": "Melo",
   "identifier": "com.wzyzy0v0.melo.source",
-  "subtitle": "仿 Apple Music 多源原生音乐播放器",
-  "description": "Melo iOS 版：基于 NeoMusic v0.3.2 二改，支持本地无损、网易云、网易云云盘、LX 补充音源、歌曲评论区、歌词兜底与偏移微调、桌面端 JSON 互通备份与 2x2 桌面小组件。",
+  "subtitle": "iOS 27 原生多源音乐播放器",
+  "description": "Melo iOS：本地无损、网易云与云盘、LX 补充音源与多源搜索、流光背景逐字歌词、歌曲评论区与跨端 JSON 备份互通。",
   "iconURL": "https://raw.githubusercontent.com/wzyzy0v0/Melo-iOS/main/NeoMusic/Resources/Assets.xcassets/AppIcon.appiconset/icon-light.png",
   "website": "https://github.com/wzyzy0v0/Melo-iOS",
   "tintColor": "0078D4",
@@ -15,8 +15,8 @@
       "name": "Melo",
       "bundleIdentifier": "com.wzyzy0v0.melo",
       "developerName": "wzyzy0v0",
-      "subtitle": "多源无损 · 评论区 · 仿 Apple Music",
-      "localizedDescription": "基于 NeoMusic v0.3.2 二改，保留原生仿 Apple Music 体验、TagLib + FFmpegAudio 无损播放与 AutoMix 智能衔接，新增 LX 补充音源自动补位、网易云云盘、歌曲评论区、LRCLIB 歌词兜底与桌面端 JSON 备份互通。",
+      "subtitle": "多源无损 · 评论区 · 流光歌词",
+      "localizedDescription": "iOS 27 原生多源音乐播放器，支持本地无损、网易云与云盘、LX 自定义音源与多源搜索、流光背景逐字歌词、底栏评论数入口、三点菜单切源与跨端 JSON 备份互通。",
       "iconURL": "https://raw.githubusercontent.com/wzyzy0v0/Melo-iOS/main/NeoMusic/Resources/Assets.xcassets/AppIcon.appiconset/icon-light.png",
       "tintColor": "0078D4",
       "category": "entertainment",
@@ -36,7 +36,7 @@
           "minOSVersion": "27.0",
           "downloadURL": "https://github.com/wzyzy0v0/Melo-iOS/releases/download/v0.1.0/Melo.ipa",
           "size": 0,
-          "localizedDescription": "基于 NeoMusic v0.3.2 二改的首个预览版：全新 Melo 图标、网易云云盘、LX 补充音源、歌曲评论区、LRCLIB 歌词兜底与桌面端 JSON 备份互通。"
+          "localizedDescription": "Melo iOS 预览版：支持本地无损、网易云与云盘、LX 自定义音源与多源搜索、流光背景逐字歌词、底栏评论数入口、三点菜单切换音源/歌词源与跨端 JSON 备份互通。"
         }
       ]
     }

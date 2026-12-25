@@ -86,7 +86,7 @@ struct MeloLXSourcesPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .fileImporter(
             isPresented: $showsFileImporter,
-            allowedContentTypes: [UTType.sourceCode, UTType.plainText, UTType(filenameExtension: "js")].compactMap { $0 },
+            allowedContentTypes: [UTType.javaScript, UTType.sourceCode, UTType.plainText, UTType.text, UTType.data, UTType.item],
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {
@@ -215,10 +215,19 @@ struct MeloBackupPage: View {
         }
         .fileImporter(
             isPresented: $showsImporter,
-            allowedContentTypes: [.json],
+            allowedContentTypes: [.json, .plainText, .data, .item],
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {
+                if url.pathExtension.lowercased() == "js" {
+                    do {
+                        let meta = try MeloLXScriptEngine.shared.importScriptFile(at: url)
+                        message = "检测到这是 LX 音源脚本，已自动导入「补充音源」：\(meta.name)。"
+                    } catch {
+                        message = "识别为 LX 脚本但导入失败：\(error.localizedDescription)"
+                    }
+                    return
+                }
                 do {
                     let needsStop = url.startAccessingSecurityScopedResource()
                     defer { if needsStop { url.stopAccessingSecurityScopedResource() } }
