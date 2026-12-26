@@ -10,6 +10,27 @@ extension EnvironmentValues {
     @Entry public var playerCommentsBadge: String? = nil
 }
 
+private struct CommentsCountBadge: View {
+    let text: String
+    let scale: CGFloat
+
+    var body: some View {
+        let fontSize = max(8, 9 * scale)
+        let badgeFill = Capsule().fill(Color.white.opacity(NowPlayingVisualHierarchy.repeatBadgeOpacity))
+        Text(text)
+            .font(.system(size: fontSize, weight: .bold))
+            .monospacedDigit()
+            .nowPlayingPlusLighter(0.92)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 4.5 * scale)
+            .frame(minWidth: 17 * scale, height: 15 * scale)
+            .background { badgeFill.blendMode(.plusLighter) }
+            .offset(x: 4 * scale, y: 1 * scale)
+            .accessibilityHidden(true)
+    }
+}
+
 struct NowPlayingPageSelector: View {
     @Environment(\.accessibilityReduceMotion)
     private var accessibilityReduceMotion
@@ -81,21 +102,7 @@ struct NowPlayingPageSelector: View {
                     .nowPlayingPlusLighter(NowPlayingVisualHierarchy.bottomButtonUnselectedOpacity)
 
                 if let badge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.system(size: max(8, 9 * scale), weight: .bold))
-                        .monospacedDigit()
-                        .nowPlayingPlusLighter(0.92)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 4.5 * scale)
-                        .frame(minWidth: 17 * scale, height: 15 * scale)
-                        .background {
-                            Capsule()
-                                .fill(.white.opacity(NowPlayingVisualHierarchy.repeatBadgeOpacity))
-                                .blendMode(.plusLighter)
-                        }
-                        .offset(x: 4 * scale, y: 1 * scale)
-                        .accessibilityHidden(true)
+                    CommentsCountBadge(text: badge, scale: scale)
                 }
             }
             .frame(width: 44 * scale, height: 44 * scale)
@@ -256,21 +263,7 @@ struct NowPlayingPadBottomBar: View {
                     .frame(width: 44 * s, height: 44 * s)
                     .nowPlayingPlusLighter(NowPlayingVisualHierarchy.bottomButtonUnselectedOpacity)
                 if let badge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.system(size: max(8, 9 * s), weight: .bold))
-                        .monospacedDigit()
-                        .nowPlayingPlusLighter(0.92)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 4.5 * s)
-                        .frame(minWidth: 17 * s, height: 15 * s)
-                        .background {
-                            Capsule()
-                                .fill(.white.opacity(NowPlayingVisualHierarchy.repeatBadgeOpacity))
-                                .blendMode(.plusLighter)
-                        }
-                        .offset(x: 4 * s, y: 1 * s)
-                        .accessibilityHidden(true)
+                    CommentsCountBadge(text: badge, scale: s)
                 }
             }
             .frame(width: 44 * s, height: 44 * s)
