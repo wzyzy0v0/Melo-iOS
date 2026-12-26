@@ -123,9 +123,14 @@ public enum MeloLXSearchClient {
         default:
             // For custom platforms declared by LX scripts (e.g. qishui/qs/mg), fetch metadata from QQ/Kuwo
             // and tag tracks with the target platform code & script ID so the script resolves playback directly.
-            let base = (try? await searchQQ(keyword: keyword, preferredScriptID: preferredScriptID, limit: limit))
-                ?? (try? await searchKuwo(keyword: keyword, preferredScriptID: preferredScriptID, limit: limit))
-                ?? []
+            let base: [MeloLXSearchTrack]
+            if let qq = try? await searchQQ(keyword: keyword, preferredScriptID: preferredScriptID, limit: limit), !qq.isEmpty {
+                base = qq
+            } else if let kw = try? await searchKuwo(keyword: keyword, preferredScriptID: preferredScriptID, limit: limit) {
+                base = kw
+            } else {
+                base = []
+            }
             return base.map { item in
                 MeloLXSearchTrack(
                     platformCode: code,
