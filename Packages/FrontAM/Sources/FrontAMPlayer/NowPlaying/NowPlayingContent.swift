@@ -118,6 +118,7 @@ struct NowPlayingContent<ArtworkTransition: ViewModifier>: View {
             ZStack {
                 PlaybackLinkedBackdrop(
                     isTransitioning: pageChange != nil,
+                    isBehindLyrics: page == .lyrics,
                     onFrameChange: { geometryState.backdropFrame = $0 }
                 )
                 if let song = player.currentTrack {
@@ -1391,6 +1392,7 @@ private struct PlaybackLinkedBackdrop: View {
     @Environment(NowPlayingGeometry.self) private var geometry
     @Environment(PlayerState.self) private var player
     var isTransitioning = false
+    var isBehindLyrics = false
     let onFrameChange: (CGRect) -> Void
 
     var body: some View {
@@ -1400,6 +1402,7 @@ private struct PlaybackLinkedBackdrop: View {
             trackID: artwork?.id,
             nextArtworkURL: player.nextInOrder?.track.coverURL,
             isPlaying: player.isPlaying && !isTransitioning,
+            isBehindLyrics: isBehindLyrics,
             onFrameChange: onFrameChange,
             onPaletteChange: { geometry.palette = $0 }
         )

@@ -371,12 +371,6 @@ private struct LocalLyricsRow: View {
     }
 }
 
-nonisolated private struct LyricWordAttribute: TextAttribute, Hashable, Sendable {
-    let index: Int
-    let startTime: TimeInterval
-    let endTime: TimeInterval
-}
-
 private struct WordSyncedLyricLineView: View {
     let line: PlayerLyricLine
     let fontSize: CGFloat
@@ -384,36 +378,89 @@ private struct WordSyncedLyricLineView: View {
     let appearance: LyricsRowAppearance
 
     private let motion = AppleMusicLyricsMotionProfile.iOS26_6
+    private let timedText: Text
+    private let rendererStyleBase: LyricGlowTextRenderer.Style
 
-    private var scaleRatio: CGFloat {
-        max(0.75, fontSize / CGFloat(AppleMusicLyricsTypographyProfile.iOS26_6.primaryFontSize))
+    init(
+        line: PlayerLyricLine,
+        fontSize: CGFloat,
+        foreground: Color,
+        appearance: LyricsRowAppearance
+    ) {
+        self.line = line
+        self.fontSize = fontSize
+        self.foreground = foreground
+        self.appearance = appearance
+
+        let ratio = max(0.75, fontSize / CGFloat(AppleMusicLyricsTypographyProfile.iOS26_6.primaryFontSize))
+        let motionProfile = AppleMusicLyricsMotionProfile.iOS26_6
+        let maxScale = CGFloat(motionProfile.emphasisScaleRange.upperBound)
+        self.timedText = Self.buildTimedText(from: line.words, fontSize: fontSize)
+        self.rendererStyleBase = LyricGlowTextRenderer.Style(
+            glowRadius: CGFloat(motionProfile.glowRadius) * ratio,
+            glowOpacity: 0.4,
+            glowsLongSyllablesOnly: true,
+            longSyllableDetectionMode: .character,
+            longSyllableDurationThreshold: 0.7,
+            unplayedOpacity: motionProfile.selectedUpcomingTextOpacity,
+            playedRise: CGFloat(motionProfile.syllableLift) * ratio,
+            maximumLongSyllableScale: maxScale,
+            longSyllableExpansionPadding: fontSize * (maxScale - 1) * 1.2,
+            lineProgressionGradientFeather: CGFloat(motionProfile.lineProgressionGradientFeather) * ratio,
+            lineFinishProgressAnimationDuration: motionProfile.lineFinishProgressAnimationDuration,
+            liftMode: .syllable
+        )
     }
 
-    private var upcomingOpacity: Double {
-        appearance.increasedContrast
-            ? motion.increasedContrastSelectedUpcomingTextOpacity
-            : motion.selectedUpcomingTextOpacity
-    }
-
-    private var lineEndTime: TimeInterval {
-        line.endTime ?? line.words.map(\.endTime).max() ?? line.time
-    }
-
-    private var styledText: Text {
+    private static func buildTimedText(from words: [PlayerLyricWord], fontSize: CGFloat) -> Text {
         var combined = Text("")
-        for (index, word) in line.words.enumerated() {
-            let segment = Text(word.text)
-                .customAttribute(
-                    LyricWordAttribute(
-                        index: index,
-                        startTime: word.startTime,
-                        endTime: word.endTime
-                    )
+        for word in words {
+            let chars = Array(word.text)
+            guard !chars.isEmpty else { continue }
+            let wordStart = word.startTime
+            let wordEnd = max(wordStart, word.endTime)
+            let wordDur = wordEnd - wordStart
+            let count = chars.count
+            for (index, ch) in chars.enumerated() {
+                let s = wordStart + wordDur * (Double(index) / Double(count))
+                let e = wordStart + wordDur * (Double(index + 1) / Double(count))
+                let attr = LyricTimingTextAttribute(
+                    startTime: s,
+                    endTime: e,
+                    syllableStartTime: s,
+                    syllableEndTime: e,
+                    characterIndex: index,
+                    characterCount: count,
+                    wordStartTime: wordStart,
+                    wordEndTime: wordEnd,
+                    wordCharacterIndex: index,
+                    wordCharacterCount: count,
+                    usesWordTimingForLongTone: count > 1 && wordDur >= 0.7,
+                    isWhitespace: ch.isWhitespace
                 )
-            combined = Text("\(combined)\(segment)")
+                let segment = Text(String(ch)).customAttribute(attr)
+                combined = Text("\(combined)\(segment)")
+            }
         }
-        return combined
-            .font(.system(size: fontSize, weight: .bold))
+        return combined.font(.system(size: fontSize, weight: .bold))
+    }
+
+    private var resolvedStyle: LyricGlowTextRenderer.Style {
+        guard appearance.increasedContrast else { return rendererStyleBase }
+        return LyricGlowTextRenderer.Style(
+            glowRadius: rendererStyleBase.glowRadius,
+            glowOpacity: rendererStyleBase.glowOpacity,
+            glowsLongSyllablesOnly: rendererStyleBase.glowsLongSyllablesOnly,
+            longSyllableDetectionMode: rendererStyleBase.longSyllableDetectionMode,
+            longSyllableDurationThreshold: rendererStyleBase.longSyllableDurationThreshold,
+            unplayedOpacity: motion.increasedContrastSelectedUpcomingTextOpacity,
+            playedRise: rendererStyleBase.playedRise,
+            maximumLongSyllableScale: rendererStyleBase.maximumLongSyllableScale,
+            longSyllableExpansionPadding: rendererStyleBase.longSyllableExpansionPadding,
+            lineProgressionGradientFeather: rendererStyleBase.lineProgressionGradientFeather,
+            lineFinishProgressAnimationDuration: rendererStyleBase.lineFinishProgressAnimationDuration,
+            liftMode: rendererStyleBase.liftMode
+        )
     }
 
     var body: some View {
@@ -426,10 +473,18 @@ private struct WordSyncedLyricLineView: View {
             && anchor.rate > 0
             && scrubbingTime == nil
             && !awaitingCommit
+        let style = resolvedStyle
 
         if animatesLive {
             TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in
-                renderedText(at: anchor.elapsed() + motion.animationHeadstart)
+                timedText.textRenderer(
+                    LyricGlowTextRenderer(
+                        playbackTime: anchor.elapsed() + motion.animationHeadstart,
+                        style: style,
+                        appliesTimingEffects: true,
+                        timingEffectsStrength: 1.0
+                    )
+                )
             }
         } else {
             let staticTime: TimeInterval = if let scrubbingTime {
@@ -439,128 +494,15 @@ private struct WordSyncedLyricLineView: View {
             } else {
                 anchor.elapsed()
             }
-            renderedText(at: staticTime)
-        }
-    }
-
-    private func renderedText(at time: TimeInterval) -> some View {
-        let ratio = scaleRatio
-        return styledText
-            .textRenderer(
-                WordSyncedLyricRenderer(
-                    time: time,
-                    lineEndTime: lineEndTime,
-                    foreground: foreground,
-                    upcomingOpacity: upcomingOpacity,
-                    feather: CGFloat(motion.lineProgressionGradientFeather) * ratio,
-                    syllableLift: CGFloat(motion.syllableLift) * ratio,
-                    glowRadius: CGFloat(motion.glowRadius) * ratio,
-                    finishDuration: motion.lineFinishProgressAnimationDuration
+            timedText.textRenderer(
+                LyricGlowTextRenderer(
+                    playbackTime: staticTime,
+                    style: style,
+                    appliesTimingEffects: true,
+                    timingEffectsStrength: 1.0
                 )
             )
-    }
-}
-
-nonisolated private struct WordSyncedLyricRenderer: TextRenderer {
-    let time: TimeInterval
-    let lineEndTime: TimeInterval
-    let foreground: Color
-    let upcomingOpacity: Double
-    let feather: CGFloat
-    let syllableLift: CGFloat
-    let glowRadius: CGFloat
-    let finishDuration: TimeInterval
-
-    var displayPadding: EdgeInsets {
-        EdgeInsets(top: 10, leading: 8, bottom: 8, trailing: 8)
-    }
-
-    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
-        let lineSettle: Double
-        if time <= lineEndTime {
-            lineSettle = 1.0
-        } else {
-            let settleDuration = max(0.05, finishDuration)
-            let settleProgress = min(max((time - lineEndTime) / settleDuration, 0), 1)
-            lineSettle = 1.0 - smoothstep(settleProgress)
         }
-
-        for line in layout {
-            for run in line {
-                guard let attr = run[LyricWordAttribute.self] else {
-                    ctx.draw(run)
-                    continue
-                }
-                let rect = run.typographicBounds.rect
-                let duration = max(0.06, attr.endTime - attr.startTime)
-
-                if time <= attr.startTime {
-                    var copy = ctx
-                    copy.opacity = upcomingOpacity
-                    copy.draw(run)
-                } else if time >= attr.endTime {
-                    let decay = max(0, 1 - (time - attr.endTime) / 0.45)
-                    let liftY = syllableLift * (0.35 + 0.65 * smoothstep(decay)) * lineSettle
-                    var copy = ctx
-                    if liftY > 0.01 {
-                        copy.translateBy(x: 0, y: -liftY)
-                    }
-                    copy.draw(run)
-                } else {
-                    let p = min(max((time - attr.startTime) / duration, 0), 1)
-                    let rise = smoothstep(min((time - attr.startTime) / min(duration, 0.28), 1))
-                    let liftY = syllableLift * rise * lineSettle
-
-                    let longWeight = min(max((duration - 0.70) / 0.60, 0), 1)
-                    let bell = sin(.pi * p)
-                    let scale = 1.0 + 0.07 * longWeight * bell
-                    let glowAlpha = (0.16 + 0.42 * longWeight) * bell
-
-                    var wordCtx = ctx
-                    if liftY > 0.01 {
-                        wordCtx.translateBy(x: 0, y: -liftY)
-                    }
-                    if scale > 1.0005 {
-                        wordCtx.translateBy(x: rect.midX, y: rect.midY)
-                        wordCtx.scaleBy(x: scale, y: scale)
-                        wordCtx.translateBy(x: -rect.midX, y: -rect.midY)
-                    }
-
-                    var baseCtx = wordCtx
-                    baseCtx.opacity = upcomingOpacity
-                    baseCtx.draw(run)
-
-                    let w = min(feather, max(rect.width * 0.9, 16))
-                    let leadEdge = rect.minX + CGFloat(p) * (rect.width + w)
-                    let solidEnd = leadEdge - w
-                    let maskRect = rect.insetBy(dx: -glowRadius - 8, dy: -glowRadius - 8)
-
-                    wordCtx.drawLayer { layerCtx in
-                        if glowAlpha > 0.01 {
-                            layerCtx.addFilter(.shadow(color: foreground.opacity(glowAlpha), radius: glowRadius))
-                        }
-                        layerCtx.draw(run)
-                        layerCtx.blendMode = .destinationIn
-                        layerCtx.fill(
-                            Path(maskRect),
-                            with: .linearGradient(
-                                Gradient(stops: [
-                                    .init(color: .white, location: 0),
-                                    .init(color: .clear, location: 1),
-                                ]),
-                                startPoint: CGPoint(x: solidEnd, y: rect.midY),
-                                endPoint: CGPoint(x: leadEdge, y: rect.midY)
-                            )
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private func smoothstep(_ x: Double) -> Double {
-        let t = min(max(x, 0), 1)
-        return t * t * (3.0 - 2.0 * t)
     }
 }
 

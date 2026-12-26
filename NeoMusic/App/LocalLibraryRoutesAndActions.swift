@@ -205,7 +205,7 @@ extension AppContainer {
                         items: lyricsItems
                     )
                 )
-                let currentEffectRaw = UserDefaults.standard.string(forKey: PlayerBackdropEffectMode.storageKey) ?? PlayerBackdropEffectMode.fluid.rawValue
+                let currentEffectRaw = UserDefaults.standard.string(forKey: PlayerBackdropEffectMode.storageKey) ?? PlayerBackdropEffectMode.appleMusic.rawValue
                 let effectItems = PlayerBackdropEffectMode.allCases.map { mode in
                     PlayerMenuSubmenuItem(
                         id: "backdrop-\(mode.rawValue)",

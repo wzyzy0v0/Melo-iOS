@@ -16,7 +16,7 @@ struct AccountPage: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(PlaylistLibrary.self) private var playlistLibrary: PlaylistLibrary?
     @AppStorage(AppDefaultsKey.immersiveModeEnabled) private var immersiveModeEnabled = false
-    @AppStorage("melo.player.backdropEffect") private var backdropEffectRaw = "fluid"
+    @AppStorage("melo.player.backdropEffect.v2") private var backdropEffectRaw = "appleMusic"
     @AppStorage(AppTabOrder.storageKey) private var storedTabOrder = AppTabOrder.defaultRaw
     @AppStorage(AppTabOrder.hiddenKey) private var storedTabHidden: String?
     @State private var path: [AccountRoute]
@@ -109,6 +109,7 @@ struct AccountPage: View {
                     .accessibilityIdentifier("account.immersiveMode")
 
                     Picker(selection: $backdropEffectRaw) {
+                        Text("Apple Music 经典").tag("appleMusic")
                         Text("流光丝绸").tag("fluid")
                         Text("极光丝带").tag("aurora")
                         Text("柔和流云").tag("soft")

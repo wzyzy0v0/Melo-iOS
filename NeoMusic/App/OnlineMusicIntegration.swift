@@ -428,10 +428,24 @@ final class OnlineLibraryIntegration {
             }
             let revision = music.sessionRevision
             let meta = music.songs[parts.song]
-            let title = meta?.title ?? ""
-            let artist = meta?.artist ?? ""
-            let album = meta?.album ?? ""
-            let dur = meta.map { $0.duration > 0 ? Int($0.duration.rounded()) : 0 } ?? 0
+            let libSong = container?.songLibrary.song(id: id)
+            let playingTrack = (container?.player.currentTrack?.id == id) ? container?.player.currentTrack : nil
+            let lxMeta = MeloLXTrackRegistry.shared.track(for: id)
+
+            let titleCandidates = [meta?.title, libSong?.title, playingTrack?.title, lxMeta?.title]
+            let artistCandidates = [meta?.artist, libSong?.artist, playingTrack?.artists, lxMeta?.artist]
+            let albumCandidates = [meta?.album, libSong?.album, playingTrack?.album, lxMeta?.album]
+
+            let title = titleCandidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+            let artist = artistCandidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+            let album = albumCandidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+            let dur: Int = {
+                if let d = meta?.duration, d > 0 { return Int(d.rounded()) }
+                if let d = libSong?.duration, d > 0 { return d }
+                if let d = playingTrack?.duration, d > 0 { return Int(d.rounded()) }
+                if let d = lxMeta?.durationSeconds, d > 0 { return d }
+                return 0
+            }()
 
             switch choice {
             case .qq:
@@ -440,6 +454,7 @@ final class OnlineLibraryIntegration {
                     guard revision == music.sessionRevision else { throw CancellationError() }
                     return doc
                 }
+                container?.toasts.show(.error("未在「\(choice.title)」找到匹配歌词"))
                 return LyricsDocument()
             case .kugou:
                 if let cand = await MeloExtraLyricsClient.fetchKugou(title: title, artist: artist, durationSeconds: dur) {
@@ -447,6 +462,7 @@ final class OnlineLibraryIntegration {
                     guard revision == music.sessionRevision else { throw CancellationError() }
                     return doc
                 }
+                container?.toasts.show(.error("未在「\(choice.title)」找到匹配歌词"))
                 return LyricsDocument()
             case .lrclib:
                 if let cand = await MeloExtraLyricsClient.fetchLRCLIB(title: title, artist: artist, album: album, durationSeconds: dur) {
@@ -454,6 +470,7 @@ final class OnlineLibraryIntegration {
                     guard revision == music.sessionRevision else { throw CancellationError() }
                     return doc
                 }
+                container?.toasts.show(.error("未在「\(choice.title)」找到匹配歌词"))
                 return LyricsDocument()
             case .netease, .neteaseOriginalOnly:
                 let lyrics = try await music.lyrics(songID: parts.song)

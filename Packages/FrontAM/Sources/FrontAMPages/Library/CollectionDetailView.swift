@@ -305,6 +305,7 @@ private struct CollectionDetailContent: View {
             if immersive { query = "" }
         }
         .toolbar { if !awaitingDetail && !detail.isOfflineArtistAlbum { detailToolbar } }
+        .navigationBarBackButtonHidden(false)
         .libraryRootAccountButton()
         .nativeAlert(message: detail.route?.deletionMessage, isPresented: $isConfirmingAlbumDeletion,
                      colorScheme: albumBackdrop?.colorScheme, actions: [

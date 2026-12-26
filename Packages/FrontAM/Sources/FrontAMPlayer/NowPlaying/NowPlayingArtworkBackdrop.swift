@@ -3,17 +3,19 @@ import SwiftUI
 import UIKit
 
 public enum PlayerBackdropEffectMode: String, CaseIterable, Identifiable, Sendable {
+    case appleMusic
     case fluid
     case aurora
     case soft
     case off
 
-    public static let storageKey = "melo.player.backdropEffect"
+    public static let storageKey = "melo.player.backdropEffect.v2"
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
+        case .appleMusic: "Apple Music 经典"
         case .fluid: "流光丝绸"
         case .aurora: "极光丝带"
         case .soft: "柔和流云"
@@ -23,6 +25,7 @@ public enum PlayerBackdropEffectMode: String, CaseIterable, Identifiable, Sendab
 
     public var shaderMode: Float {
         switch self {
+        case .appleMusic: 0
         case .fluid: 0
         case .aurora: 1
         case .soft: 2
@@ -36,6 +39,7 @@ struct NowPlayingArtworkBackdrop: View {
     var trackID: String? = nil
     let nextArtworkURL: URL?
     var isPlaying: Bool = true
+    var isBehindLyrics: Bool = false
     var ignoresSafeArea = true
     var onFrameChange: ((CGRect) -> Void)? = nil
     var onPaletteChange: ((NowPlayingBackdropPalette?) -> Void)? = nil
@@ -45,13 +49,14 @@ struct NowPlayingArtworkBackdrop: View {
     @Environment(PlayerServices.self) private var services: PlayerServices?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.playerVisualsActive) private var visualsActive
-    @AppStorage(PlayerBackdropEffectMode.storageKey) private var effectModeRaw = PlayerBackdropEffectMode.fluid.rawValue
+    @AppStorage(PlayerBackdropEffectMode.storageKey) private var effectModeRaw = PlayerBackdropEffectMode.appleMusic.rawValue
     @State private var palette: NowPlayingBackdropPalette?
+    @State private var artworkImage: UIImage?
     @State private var renderedTrackID: String?
     @State private var hasDisplayedPalette = false
 
     private var effectMode: PlayerBackdropEffectMode {
-        PlayerBackdropEffectMode(rawValue: effectModeRaw) ?? .fluid
+        PlayerBackdropEffectMode(rawValue: effectModeRaw) ?? .appleMusic
     }
 
     init(
@@ -59,6 +64,7 @@ struct NowPlayingArtworkBackdrop: View {
         trackID: String? = nil,
         nextArtworkURL: URL? = nil,
         isPlaying: Bool = true,
+        isBehindLyrics: Bool = false,
         ignoresSafeArea: Bool = true,
         onFrameChange: ((CGRect) -> Void)? = nil,
         onPaletteChange: ((NowPlayingBackdropPalette?) -> Void)? = nil
@@ -67,6 +73,7 @@ struct NowPlayingArtworkBackdrop: View {
         self.trackID = trackID
         self.nextArtworkURL = nextArtworkURL
         self.isPlaying = isPlaying
+        self.isBehindLyrics = isBehindLyrics
         _renderedTrackID = State(initialValue: trackID)
         self.ignoresSafeArea = ignoresSafeArea
         self.onFrameChange = onFrameChange
@@ -74,6 +81,11 @@ struct NowPlayingArtworkBackdrop: View {
         _palette = State(initialValue: artworkURL.flatMap {
             NowPlayingBackdropCache.shared.cached(for: $0)
         })
+        if let artworkURL {
+            let req = PlayerArtworkRequest(url: artworkURL, pixelWidth: 240, pixelHeight: 240)
+            _artworkImage = State(initialValue: nil)
+            _ = req
+        }
     }
 
     private struct BackdropRequestID: Equatable {
@@ -133,32 +145,47 @@ struct NowPlayingArtworkBackdrop: View {
             guard let artworkURL = currentRequest.url else {
                 if currentRequest.trackID == nil || renderedTrackID != currentRequest.trackID {
                     palette = nil
+                    artworkImage = nil
                 }
                 return
             }
-            let nextPalette = await loadPalette(for: artworkURL)
+            async let nextPalette = loadPalette(for: artworkURL)
+            async let nextImage = loadArtworkImage(for: artworkURL)
+            let (resolvedPalette, resolvedImage) = await (nextPalette, nextImage)
             guard !Task.isCancelled else { return }
-            if nextPalette == nil, currentRequest.trackID != nil, renderedTrackID == currentRequest.trackID { return }
+            if resolvedPalette == nil, currentRequest.trackID != nil, renderedTrackID == currentRequest.trackID { return }
             renderedTrackID = currentRequest.trackID
-            palette = nextPalette
+            palette = resolvedPalette
+            if let resolvedImage { artworkImage = resolvedImage }
         }
         .task(id: nextRequest) {
             if let nextRequest {
                 _ = await loadPalette(for: nextRequest)
+                _ = await loadArtworkImage(for: nextRequest)
             }
         }
     }
 
     @ViewBuilder
     private func backdropView(for palette: NowPlayingBackdropPalette, size: CGSize) -> some View {
-        if effectMode != .off && !accessibilityReduceMotion {
+        switch effectMode {
+        case .appleMusic where !accessibilityReduceMotion:
+            NowPlayingAppleMusicMetalBackdrop(
+                artworkImage: artworkImage,
+                palette: palette,
+                size: size,
+                animates: animatesGradient,
+                isBehindLyrics: isBehindLyrics,
+                reduceMotion: accessibilityReduceMotion
+            )
+        case .fluid, .aurora, .soft where !accessibilityReduceMotion:
             NowPlayingMetalFluidBackdrop(
                 palette: palette,
                 effectMode: effectMode,
                 size: size,
                 animates: animatesGradient
             )
-        } else {
+        default:
             MeshGradient(
                 width: NowPlayingBackdropPalette.columns,
                 height: NowPlayingBackdropPalette.rows,
@@ -182,6 +209,143 @@ struct NowPlayingArtworkBackdrop: View {
             try? await artwork?.load(request)
         }
     }
+
+    private func loadArtworkImage(for url: URL) async -> UIImage? {
+        let request = PlayerArtworkRequest(url: url, pixelWidth: 240, pixelHeight: 240)
+        if let cached = services?.artwork.cached(request) { return cached }
+        return try? await services?.artwork.load(request)
+    }
+}
+
+private func downsampledRenderSize(for size: CGSize, maxEdge: CGFloat) -> CGSize {
+    let w = max(1, size.width)
+    let h = max(1, size.height)
+    let longest = max(w, h)
+    guard longest > maxEdge else { return CGSize(width: w, height: h) }
+    let scale = maxEdge / longest
+    return CGSize(width: max(1, (w * scale).rounded(.toNearestOrAwayFromZero)),
+                  height: max(1, (h * scale).rounded(.toNearestOrAwayFromZero)))
+}
+
+// Ported from youshen2/MeloX (GPL-3.0), commit 1fe5fbab3f554e8529c4847fc54281a472b7b61a.
+private struct NowPlayingAppleMusicMetalBackdrop: View {
+    let artworkImage: UIImage?
+    let palette: NowPlayingBackdropPalette
+    let size: CGSize
+    let animates: Bool
+    let isBehindLyrics: Bool
+    let reduceMotion: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var clock = PausableAnimationClock()
+    @State private var meshIndex = Int.random(in: 0..<5)
+    @State private var pinchMix: Float
+
+    init(
+        artworkImage: UIImage?,
+        palette: NowPlayingBackdropPalette,
+        size: CGSize,
+        animates: Bool,
+        isBehindLyrics: Bool,
+        reduceMotion: Bool
+    ) {
+        self.artworkImage = artworkImage
+        self.palette = palette
+        self.size = size
+        self.animates = animates
+        self.isBehindLyrics = isBehindLyrics
+        self.reduceMotion = reduceMotion
+        _pinchMix = State(initialValue: isBehindLyrics ? 1 : 0)
+    }
+
+    var body: some View {
+        let safeSize = CGSize(width: max(1, size.width), height: max(1, size.height))
+        let renderSize = downsampledRenderSize(for: safeSize, maxEdge: 260)
+        let scaleX = safeSize.width / renderSize.width
+        let scaleY = safeSize.height / renderSize.height
+        let blackScrim: Float = colorScheme == .dark ? 0.46 : 0.32
+
+        ZStack {
+            Color(red: 0.18, green: 0.18, blue: 0.18)
+
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animates)) { tick in
+                let elapsed = Float(clock.elapsed(at: tick.date))
+                baseArtwork(in: renderSize)
+                    .layerEffect(
+                        ShaderLibrary.bundle(.module).appleMusicBackdropRotation(
+                            .float2(renderSize),
+                            .float(elapsed),
+                            .float4(0, 0, 0, 0),
+                            .float(1.28),
+                            .float(blackScrim),
+                            .float(1.0)
+                        ),
+                        maxSampleOffset: renderSize
+                    )
+                    .blur(radius: 34, opaque: true)
+                    .layerEffect(
+                        ShaderLibrary.bundle(.module).appleMusicBackdropPinch(
+                            .float2(renderSize),
+                            .float(elapsed),
+                            .float(pinchMix),
+                            .float(Float(meshIndex))
+                        ),
+                        maxSampleOffset: renderSize
+                    )
+                    .frame(width: renderSize.width, height: renderSize.height)
+                    .clipped()
+                    .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
+            }
+
+            Color.white.opacity(0.08)
+
+            LinearGradient(
+                colors: [.black.opacity(0), .black],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .opacity(0.4)
+        }
+        .frame(width: safeSize.width, height: safeSize.height)
+        .clipped()
+        .onAppear { clock.setActive(animates) }
+        .onChange(of: animates) { _, active in clock.setActive(active) }
+        .onChange(of: isBehindLyrics) { _, newValue in
+            withAnimation(
+                reduceMotion
+                    ? nil
+                    : .timingCurve(0.42, 0, 0.58, 1, duration: 0.4)
+            ) {
+                pinchMix = newValue ? 1 : 0
+            }
+        }
+        .onDisappear { clock.setActive(false) }
+    }
+
+    @ViewBuilder
+    private func baseArtwork(in renderSize: CGSize) -> some View {
+        Group {
+            if let artworkImage {
+                Image(uiImage: artworkImage)
+                    .resizable()
+                    .scaledToFill()
+                    .transition(.opacity)
+            } else {
+                MeshGradient(
+                    width: NowPlayingBackdropPalette.columns,
+                    height: NowPlayingBackdropPalette.rows,
+                    points: [
+                        SIMD2<Float>(0, 0), SIMD2<Float>(0.5, 0), SIMD2<Float>(1, 0),
+                        SIMD2<Float>(0, 0.5), SIMD2<Float>(0.5, 0.5), SIMD2<Float>(1, 0.5),
+                        SIMD2<Float>(0, 1), SIMD2<Float>(0.5, 1), SIMD2<Float>(1, 1),
+                    ],
+                    colors: palette.swatches.map(\.color)
+                )
+            }
+        }
+        .frame(width: renderSize.width, height: renderSize.height)
+        .clipped()
+    }
 }
 
 private struct NowPlayingMetalFluidBackdrop: View {
@@ -193,11 +357,16 @@ private struct NowPlayingMetalFluidBackdrop: View {
     @State private var clock = PausableAnimationClock()
 
     var body: some View {
+        let safeSize = CGSize(width: max(1, size.width), height: max(1, size.height))
+        let renderSize = downsampledRenderSize(for: safeSize, maxEdge: 360)
+        let scaleX = safeSize.width / renderSize.width
+        let scaleY = safeSize.height / renderSize.height
         let colors = Self.extractFiveColors(from: palette)
+
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animates)) { tick in
             let elapsed = clock.elapsed(at: tick.date)
             let shader = ShaderLibrary.bundle(.module).meloFluidBackdrop(
-                .float2(Float(max(1, size.width)), Float(max(1, size.height))),
+                .float2(Float(renderSize.width), Float(renderSize.height)),
                 .float(Float(elapsed * 0.75)),
                 .float(effectMode.shaderMode),
                 .color(colors.base),
@@ -209,7 +378,11 @@ private struct NowPlayingMetalFluidBackdrop: View {
             Rectangle()
                 .fill(.black)
                 .colorEffect(shader)
+                .frame(width: renderSize.width, height: renderSize.height)
+                .scaleEffect(x: scaleX, y: scaleY, anchor: .center)
         }
+        .frame(width: safeSize.width, height: safeSize.height)
+        .clipped()
         .onAppear { clock.setActive(animates) }
         .onChange(of: animates) { _, active in clock.setActive(active) }
         .onDisappear { clock.setActive(false) }

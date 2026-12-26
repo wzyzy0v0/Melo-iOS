@@ -90,6 +90,26 @@ public enum MeloLyricsScoring {
             .replacingOccurrences(of: #"[\s\-_()（）【】\[\].,·'"!?！？/\\]+"#, with: "", options: .regularExpression)
     }
 
+    public static func cleanTitle(_ text: String) -> String {
+        var result = text
+        let patterns = [
+            #"\s*[\(（\[【][^\)）\]】]*(?:feat\.?|ft\.?|live|remix|version|ver\.?|伴奏|纯音乐|翻唱|dj|explicit|remaster|radio|acoustic|instrumental)[^\)）\]】]*[\)）\]】]"#,
+            #"\s*[\(（\[【][^\(\)（）\[\]【】]*[\)）\]】]$"#,
+            #"\s*[-–—]\s*(?:live|remaster|remix|acoustic|instrumental|radio edit).*$"#,
+        ]
+        for pattern in patterns {
+            result = result.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? text.trimmingCharacters(in: .whitespacesAndNewlines) : trimmed
+    }
+
+    private static func artistTokens(_ text: String) -> Set<String> {
+        let separators = CharacterSet(charactersIn: "/、,&，；;")
+        let parts = text.components(separatedBy: separators).map(normalize).filter { !$0.isEmpty }
+        return Set(parts)
+    }
+
     public static func metadataScore(
         candidateTitle: String,
         candidateArtist: String,
@@ -99,25 +119,36 @@ public enum MeloLyricsScoring {
         targetDurationSeconds: Int
     ) -> Double {
         let nt = normalize(targetTitle)
+        let nct = normalize(cleanTitle(targetTitle))
         let ct = normalize(candidateTitle)
+        let cct = normalize(cleanTitle(candidateTitle))
+        let targetArtists = artistTokens(targetArtist)
+        let candidateArtists = artistTokens(candidateArtist)
         let na = normalize(targetArtist)
         let ca = normalize(candidateArtist)
         var score: Double = 0
         if !nt.isEmpty {
-            if ct == nt { score += 60 }
-            else if ct.contains(nt) || nt.contains(ct) { score += 28 }
-            else { score -= 45 }
+            if ct == nt || (!nct.isEmpty && cct == nct) { score += 60 }
+            else if ct.contains(nt) || nt.contains(ct) || (!nct.isEmpty && (ct.contains(nct) || nct.contains(cct))) { score += 32 }
+            else { score -= 40 }
         }
         if !na.isEmpty && !ca.isEmpty {
-            if ca == na || ca.contains(na) || na.contains(ca) { score += 45 }
-            else { score -= 30 }
+            if ca == na || ca.contains(na) || na.contains(ca) {
+                score += 45
+            } else if !targetArtists.isEmpty && !candidateArtists.isEmpty && !targetArtists.isDisjoint(with: candidateArtists) {
+                score += 40
+            } else if targetArtists.contains(where: { t in candidateArtists.contains(where: { $0.contains(t) || t.contains($0) }) }) {
+                score += 30
+            } else {
+                score -= 25
+            }
         }
         if targetDurationSeconds > 10 && candidateDurationSeconds > 10 {
             let diff = abs(candidateDurationSeconds - targetDurationSeconds)
             if diff <= 3 { score += 50 }
             else if diff <= 6 { score += 20 }
-            else if diff <= 12 { score -= 25 }
-            else { score -= 90 }
+            else if diff <= 15 { score -= 15 }
+            else { score -= 75 }
         }
         return score
     }
@@ -165,10 +196,42 @@ public enum MeloLyricsScoring {
 }
 
 public enum MeloExtraLyricsClient {
+    private static let browserUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15"
+
     public static func fetchKugou(title: String, artist: String, durationSeconds: Int) async -> MeloLyricCandidatePayload? {
-        let keyword = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
-        guard !keyword.isEmpty else { return nil }
+        let clean = MeloLyricsScoring.cleanTitle(title)
+        let fullKeyword = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
+        guard !fullKeyword.isEmpty else { return nil }
         let durationMs = durationSeconds > 10 ? durationSeconds * 1000 : 0
+
+        if let hit = await searchAndDownloadKugou(
+            keyword: fullKeyword,
+            durationMs: durationMs,
+            targetTitle: title,
+            targetArtist: artist,
+            targetDurationSeconds: durationSeconds
+        ) {
+            return hit
+        }
+        if !clean.isEmpty {
+            return await searchAndDownloadKugou(
+                keyword: clean,
+                durationMs: 0,
+                targetTitle: title,
+                targetArtist: artist,
+                targetDurationSeconds: durationSeconds
+            )
+        }
+        return nil
+    }
+
+    private static func searchAndDownloadKugou(
+        keyword: String,
+        durationMs: Int,
+        targetTitle: String,
+        targetArtist: String,
+        targetDurationSeconds: Int
+    ) async -> MeloLyricCandidatePayload? {
         var comps = URLComponents(string: "https://lyrics.kugou.com/search")
         comps?.queryItems = [
             URLQueryItem(name: "ver", value: "1"),
@@ -179,16 +242,19 @@ public enum MeloExtraLyricsClient {
             URLQueryItem(name: "hash", value: ""),
         ]
         guard let searchURL = comps?.url else { return nil }
-        var req = URLRequest(url: searchURL, timeoutInterval: 3.0)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        var req = URLRequest(url: searchURL, timeoutInterval: 8.0)
+        req.setValue(browserUA, forHTTPHeaderField: "User-Agent")
         guard let (sData, _) = try? await URLSession.shared.data(for: req),
               let sRoot = try? JSONSerialization.jsonObject(with: sData) as? [String: Any],
-              let cands = sRoot["candidates"] as? [[String: Any]] else {
+              let cands = sRoot["candidates"] as? [[String: Any]],
+              !cands.isEmpty else {
             return nil
         }
 
         var bestCand: [String: Any]?
         var bestScore: Double = -1e9
+        var bestTitleMatch = false
+        let normTarget = MeloLyricsScoring.normalize(MeloLyricsScoring.cleanTitle(targetTitle))
         for cand in cands {
             guard cand["id"] != nil, cand["accesskey"] != nil else { continue }
             let song = (cand["song"] as? String) ?? ""
@@ -199,16 +265,19 @@ public enum MeloExtraLyricsClient {
                 candidateTitle: song,
                 candidateArtist: singer,
                 candidateDurationSeconds: durSec,
-                targetTitle: title,
-                targetArtist: artist,
-                targetDurationSeconds: durationSeconds
+                targetTitle: targetTitle,
+                targetArtist: targetArtist,
+                targetDurationSeconds: targetDurationSeconds
             )
-            if base + meta > bestScore {
-                bestScore = base + meta
+            let total = base + meta
+            if total > bestScore {
+                bestScore = total
                 bestCand = cand
+                let ns = MeloLyricsScoring.normalize(MeloLyricsScoring.cleanTitle(song))
+                bestTitleMatch = !normTarget.isEmpty && (ns.contains(normTarget) || normTarget.contains(ns))
             }
         }
-        guard bestScore > -10, let best = bestCand,
+        guard let best = bestCand, bestScore > -35 || bestTitleMatch,
               let cid = best["id"], let accessKey = best["accesskey"] else {
             return nil
         }
@@ -223,16 +292,19 @@ public enum MeloExtraLyricsClient {
             URLQueryItem(name: "charset", value: "utf8"),
         ]
         guard let dlURL = dlComps?.url else { return nil }
-        var dlReq = URLRequest(url: dlURL, timeoutInterval: 3.0)
-        dlReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        var dlReq = URLRequest(url: dlURL, timeoutInterval: 8.0)
+        dlReq.setValue(browserUA, forHTTPHeaderField: "User-Agent")
         guard let (dlData, _) = try? await URLSession.shared.data(for: dlReq),
               let dlRoot = try? JSONSerialization.jsonObject(with: dlData) as? [String: Any],
               let contentB64 = dlRoot["content"] as? String,
-              let decoded = Data(base64Encoded: contentB64),
-              let lrc = String(data: decoded, encoding: .utf8),
-              !lrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              let decoded = Data(base64Encoded: contentB64, options: .ignoreUnknownCharacters),
+              var lrc = String(data: decoded, encoding: .utf8) else {
             return nil
         }
+        if lrc.hasPrefix("\u{FEFF}") {
+            lrc.removeFirst()
+        }
+        guard !lrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let q = MeloLyricsScoring.lyricQualityScore(original: lrc, translation: "", yrc: "")
         guard q.score > 0 else { return nil }
         return MeloLyricCandidatePayload(
@@ -245,34 +317,63 @@ public enum MeloExtraLyricsClient {
     }
 
     public static func fetchQQ(title: String, artist: String, durationSeconds: Int) async -> MeloLyricCandidatePayload? {
-        let keyword = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
-        guard !keyword.isEmpty else { return nil }
+        let clean = MeloLyricsScoring.cleanTitle(title)
+        let fullKeyword = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
+        guard !fullKeyword.isEmpty else { return nil }
+
+        if let hit = await searchAndDownloadQQ(
+            keyword: fullKeyword,
+            targetTitle: title,
+            targetArtist: artist,
+            targetDurationSeconds: durationSeconds
+        ) {
+            return hit
+        }
+        if !clean.isEmpty && clean != fullKeyword {
+            return await searchAndDownloadQQ(
+                keyword: clean,
+                targetTitle: title,
+                targetArtist: artist,
+                targetDurationSeconds: durationSeconds
+            )
+        }
+        return nil
+    }
+
+    private static func searchAndDownloadQQ(
+        keyword: String,
+        targetTitle: String,
+        targetArtist: String,
+        targetDurationSeconds: Int
+    ) async -> MeloLyricCandidatePayload? {
         let searchURL = URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!
         let payload: [String: Any] = [
             "comm": ["ct": "19", "cv": "1859", "uin": "0"],
             "req": [
                 "method": "DoSearchForQQMusicDesktop",
                 "module": "music.search.SearchCgiService",
-                "param": ["grp": 1, "num_per_page": 6, "page_num": 1, "query": keyword, "search_type": 0],
+                "param": ["grp": 1, "num_per_page": 10, "page_num": 1, "query": keyword, "search_type": 0],
             ],
         ]
-        var req = URLRequest(url: searchURL, timeoutInterval: 3.0)
+        var req = URLRequest(url: searchURL, timeoutInterval: 8.0)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        req.setValue("https://y.qq.com", forHTTPHeaderField: "Origin")
+        req.setValue(browserUA, forHTTPHeaderField: "User-Agent")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         guard let (sData, _) = try? await URLSession.shared.data(for: req),
-              let root = try? JSONSerialization.jsonObject(with: sData) as? [String: Any],
+              let root = parseJSONObject(from: sData),
               let rObj = root["req"] as? [String: Any],
               let dObj = rObj["data"] as? [String: Any],
               let bObj = dObj["body"] as? [String: Any],
               let songObj = bObj["song"] as? [String: Any],
-              let list = songObj["list"] as? [[String: Any]] else {
+              let list = songObj["list"] as? [[String: Any]],
+              !list.isEmpty else {
             return nil
         }
 
-        var bestMid: String?
+        var bestItem: [String: Any]?
         var bestScore: Double = -1e9
         for item in list {
             let mid = (item["mid"] as? String) ?? ""
@@ -284,44 +385,162 @@ public enum MeloExtraLyricsClient {
                 candidateTitle: name,
                 candidateArtist: singer,
                 candidateDurationSeconds: dur,
-                targetTitle: title,
-                targetArtist: artist,
-                targetDurationSeconds: durationSeconds
+                targetTitle: targetTitle,
+                targetArtist: targetArtist,
+                targetDurationSeconds: targetDurationSeconds
             )
             if sc > bestScore {
                 bestScore = sc
-                bestMid = mid
+                bestItem = item
             }
         }
-        guard bestScore > -10, let songMid = bestMid else { return nil }
+        guard bestScore > -35, let chosen = bestItem, let songMid = chosen["mid"] as? String else {
+            return nil
+        }
 
+        if let pair = await fetchQQLyricLegacy(songMid: songMid) {
+            let q = MeloLyricsScoring.lyricQualityScore(original: pair.lyric, translation: pair.trans, yrc: "")
+            if q.score > 0 {
+                return MeloLyricCandidatePayload(
+                    provider: .qq,
+                    label: "QQ 音乐",
+                    original: pair.lyric,
+                    translation: pair.trans,
+                    matchScore: bestScore,
+                    qualityScore: q.score
+                )
+            }
+        }
+
+        let songID = (chosen["id"] as? Int) ?? Int((chosen["id"] as? String) ?? "") ?? 0
+        if songID > 0 {
+            let albumName = ((chosen["album"] as? [String: Any])?["name"] as? String) ?? ""
+            let songName = (chosen["name"] as? String) ?? targetTitle
+            let singerName = (chosen["singer"] as? [[String: Any]])?.compactMap { $0["name"] as? String }.joined(separator: ",") ?? targetArtist
+            let dur = (chosen["interval"] as? Int) ?? targetDurationSeconds
+            if let pair = await fetchQQLyricMusicU(songID: songID, songName: songName, singerName: singerName, albumName: albumName, durationSeconds: dur) {
+                let q = MeloLyricsScoring.lyricQualityScore(original: pair.lyric, translation: pair.trans, yrc: "")
+                if q.score > 0 {
+                    return MeloLyricCandidatePayload(
+                        provider: .qq,
+                        label: "QQ 音乐",
+                        original: pair.lyric,
+                        translation: pair.trans,
+                        matchScore: bestScore,
+                        qualityScore: q.score
+                    )
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func fetchQQLyricLegacy(songMid: String) async -> (lyric: String, trans: String)? {
         var lComps = URLComponents(string: "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg")
         lComps?.queryItems = [
             URLQueryItem(name: "songmid", value: songMid),
+            URLQueryItem(name: "g_tk", value: "5381"),
             URLQueryItem(name: "format", value: "json"),
             URLQueryItem(name: "nobase64", value: "1"),
         ]
         guard let lURL = lComps?.url else { return nil }
-        var lReq = URLRequest(url: lURL, timeoutInterval: 3.0)
+        var lReq = URLRequest(url: lURL, timeoutInterval: 8.0)
         lReq.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        lReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        lReq.setValue("https://y.qq.com", forHTTPHeaderField: "Origin")
+        lReq.setValue(browserUA, forHTTPHeaderField: "User-Agent")
         guard let (lData, _) = try? await URLSession.shared.data(for: lReq),
-              let lRoot = try? JSONSerialization.jsonObject(with: lData) as? [String: Any] else {
+              let lRoot = parseJSONObject(from: lData) else {
             return nil
         }
-        let lrc = decodeHTML(((lRoot["lyric"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
-        let trans = decodeHTML(((lRoot["trans"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+        let lrc = decodeHTML(decodeMaybeBase64((lRoot["lyric"] as? String) ?? ""))
+        let trans = decodeHTML(decodeMaybeBase64((lRoot["trans"] as? String) ?? ""))
         guard !lrc.isEmpty else { return nil }
-        let q = MeloLyricsScoring.lyricQualityScore(original: lrc, translation: trans, yrc: "")
-        guard q.score > 0 else { return nil }
-        return MeloLyricCandidatePayload(
-            provider: .qq,
-            label: "QQ 音乐",
-            original: lrc,
-            translation: trans,
-            matchScore: bestScore,
-            qualityScore: q.score
-        )
+        return (lrc, trans)
+    }
+
+    private static func fetchQQLyricMusicU(
+        songID: Int,
+        songName: String,
+        singerName: String,
+        albumName: String,
+        durationSeconds: Int
+    ) async -> (lyric: String, trans: String)? {
+        let encode: (String) -> String = { Data($0.utf8).base64EncodedString() }
+        let body: [String: Any] = [
+            "comm": [
+                "ct": 11,
+                "cv": "1003006",
+                "tmeAppID": "qqmusiclight",
+                "uin": "",
+            ],
+            "req": [
+                "method": "GetPlayLyricInfo",
+                "module": "music.musichallSong.PlayLyricInfo",
+                "param": [
+                    "albumName": encode(albumName),
+                    "crypt": 0,
+                    "ct": 19,
+                    "cv": 2111,
+                    "interval": durationSeconds,
+                    "lrc_t": 0,
+                    "qrc": 0,
+                    "qrc_t": 0,
+                    "roma": 1,
+                    "roma_t": 0,
+                    "singerName": encode(singerName),
+                    "songID": songID,
+                    "songName": encode(songName),
+                    "trans": 1,
+                    "trans_t": 0,
+                    "type": 0,
+                ],
+            ],
+        ]
+        var req = URLRequest(url: URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!, timeoutInterval: 8.0)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        req.setValue("https://y.qq.com", forHTTPHeaderField: "Origin")
+        req.setValue(browserUA, forHTTPHeaderField: "User-Agent")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let root = parseJSONObject(from: data),
+              let rObj = root["req"] as? [String: Any],
+              let dObj = rObj["data"] as? [String: Any] else {
+            return nil
+        }
+        let lrc = decodeHTML(decodeMaybeBase64((dObj["lyric"] as? String) ?? ""))
+        let trans = decodeHTML(decodeMaybeBase64((dObj["trans"] as? String) ?? ""))
+        guard !lrc.isEmpty else { return nil }
+        return (lrc, trans)
+    }
+
+    private static func parseJSONObject(from data: Data) -> [String: Any]? {
+        if let direct = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return direct
+        }
+        guard let raw = String(data: data, encoding: .utf8),
+              let start = raw.firstIndex(of: "{"),
+              let end = raw.lastIndex(of: "}"),
+              start < end,
+              let sliced = raw[start...end].data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONSerialization.jsonObject(with: sliced) as? [String: Any]
+    }
+
+    private static func decodeMaybeBase64(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("[") && trimmed.contains("]") {
+            return trimmed
+        }
+        if let data = Data(base64Encoded: trimmed, options: .ignoreUnknownCharacters),
+           let decoded = String(data: data, encoding: .utf8),
+           !decoded.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
     }
 
     public static func fetchLRCLIB(title: String, artist: String, album: String, durationSeconds: Int) async -> MeloLyricCandidatePayload? {
