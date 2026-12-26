@@ -434,7 +434,7 @@ final class OnlineLibraryIntegration {
 
             let titleCandidates = [meta?.title, libSong?.title, playingTrack?.title, lxMeta?.title]
             let artistCandidates = [meta?.artist, libSong?.artist, playingTrack?.artists, lxMeta?.artist]
-            let albumCandidates = [meta?.album, libSong?.album, playingTrack?.album, lxMeta?.album]
+            let albumCandidates = [meta?.album, libSong?.album, playingTrack?.albumTitle, lxMeta?.album]
 
             let title = titleCandidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
             let artist = artistCandidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
