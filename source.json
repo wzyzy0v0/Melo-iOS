@@ -32,11 +32,11 @@
       "versions": [
         {
           "version": "0.1.0",
-          "date": "2026-12-25",
+          "date": "2026-12-26",
           "minOSVersion": "27.0",
           "downloadURL": "https://github.com/wzyzy0v0/Melo-iOS/releases/download/v0.1.0/Melo.ipa",
-          "size": 0,
-          "localizedDescription": "Melo iOS 预览版：支持本地无损、网易云与云盘、LX 自定义音源与多源搜索、流光背景逐字歌词、底栏评论数入口、三点菜单切换音源/歌词源与跨端 JSON 备份互通。"
+          "size": 35244471,
+          "localizedDescription": "Melo iOS v0.1.0：支持本地无损、网易云与云盘、LX 音源可用性检测与动态平台搜索（含汽水/酷狗/QQ/酷我/咪咕等）、多源歌词竞速优选与 Apple Music 级逐字动效（羽化扫光/微上浮/长音柔光晕）、Metal GPU 流体播放背景、底栏评论区与跨端 JSON 备份。"
         }
       ]
     }
