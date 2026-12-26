@@ -24,7 +24,7 @@ private struct CommentsCountBadge: View {
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 4.5 * scale)
-            .frame(minWidth: 17 * scale, height: 15 * scale)
+            .frame(minWidth: 17 * scale, minHeight: 15 * scale)
             .background { badgeFill.blendMode(.plusLighter) }
             .offset(x: 4 * scale, y: 1 * scale)
             .accessibilityHidden(true)
