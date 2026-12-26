@@ -429,7 +429,7 @@ final class OnlineLibraryIntegration {
             let revision = music.sessionRevision
             let meta = music.songs[parts.song]
             let libSong = container?.songLibrary.song(id: id)
-            let playingTrack = (container?.player.currentTrack?.id == id) ? container?.player.currentTrack : nil
+            let playingTrack = (container?.referencePlayer.currentTrack?.id == id) ? container?.referencePlayer.currentTrack : nil
             let lxMeta = MeloLXTrackRegistry.shared.track(for: id)
 
             let titleCandidates = [meta?.title, libSong?.title, playingTrack?.title, lxMeta?.title]
