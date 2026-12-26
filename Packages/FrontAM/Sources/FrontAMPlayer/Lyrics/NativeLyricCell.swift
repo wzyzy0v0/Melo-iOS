@@ -324,8 +324,17 @@ private struct LocalLyricsRow: View {
             ) { progress in
                 VStack(alignment: .leading, spacing: 0) {
                     if line.hasOriginalText {
-                        Text(line.text)
-                            .font(.system(size: fontSize, weight: .bold))
+                        if appearance.focused && line.hasWordSync && !appearance.reducesMotion {
+                            WordSyncedLyricLineView(
+                                line: line,
+                                fontSize: fontSize,
+                                foreground: foreground,
+                                appearance: appearance
+                            )
+                        } else {
+                            Text(line.text)
+                                .font(.system(size: fontSize, weight: .bold))
+                        }
                     }
                     if !translation.isEmpty {
                         let translationTopSpacing = (typography.translationTopSpacing * max(1, fontSize / typography.primaryFontSize)).rounded()
@@ -359,6 +368,44 @@ private struct LocalLyricsRow: View {
             .animation(animation, value: radius)
             .accessibilityAddTraits(appearance.focused ? .isSelected : [])
         }
+    }
+}
+
+private struct WordSyncedLyricLineView: View {
+    let line: PlayerLyricLine
+    let fontSize: CGFloat
+    let foreground: Color
+    let appearance: LyricsRowAppearance
+
+    var body: some View {
+        let isRunning = appearance.isPageActive && appearance.timelineAnchor.rate > 0
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRunning)) { _ in
+            let live = appearance.timelineAnchor.elapsed()
+            let now = appearance.progressInteraction?.displayProgress(live: live) ?? live
+            Text(attributedText(at: now))
+                .font(.system(size: fontSize, weight: .bold))
+        }
+    }
+
+    private func attributedText(at time: TimeInterval) -> AttributedString {
+        var result = AttributedString()
+        for word in line.words {
+            var chunk = AttributedString(word.text)
+            let alpha: Double
+            if time >= word.endTime {
+                alpha = 1.0
+            } else if time <= word.startTime {
+                alpha = 0.36
+            } else {
+                let dur = max(0.05, word.endTime - word.startTime)
+                let p = min(max((time - word.startTime) / dur, 0), 1)
+                let eased = p * p * (3.0 - 2.0 * p)
+                alpha = 0.36 + 0.64 * eased
+            }
+            chunk.foregroundColor = foreground.opacity(alpha)
+            result.append(chunk)
+        }
+        return result
     }
 }
 

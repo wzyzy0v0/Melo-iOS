@@ -161,6 +161,8 @@ public final class SearchPageModel {
     public var submitted = false
     public var sourceOptions: [SearchSourceOption] = []
     public var selectedSourceID = "netease"
+    public var subSourceOptions: [SearchSourceOption] = []
+    public var selectedSubSourceID = ""
     public var categories: [MusicSearchCategory] = []
     public var keywords: [String] = []
     public var suggestions: [MusicSearchItem] = []
@@ -183,6 +185,7 @@ public final class SearchPageModel {
     @ObservationIgnored public var onCategoryRefresh: (@MainActor () async -> Void)?
     @ObservationIgnored public var onCategoryMore: (@MainActor () -> Void)?
     @ObservationIgnored public var onSourceChange: (@MainActor (String) -> Void)?
+    @ObservationIgnored public var onSubSourceChange: (@MainActor (String) -> Void)?
     @ObservationIgnored public var onPrepareNavigation: (@MainActor (LibraryNavigationPreview) -> Void)?
     @ObservationIgnored public var onQuery: (@MainActor () -> Void)?
     @ObservationIgnored public var onSubmit: (@MainActor () -> Void)?

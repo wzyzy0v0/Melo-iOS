@@ -12,38 +12,15 @@ public struct SearchPageView: View {
     private var bottomClearance: CGFloat { sizeClass == .regular ? 96 : 24 }
     private var listBottomClearance: CGFloat { sizeClass == .regular ? 96 : 0 }
     public var body: some View {
-        VStack(spacing: 0) {
+        Group {
+            if !model.isSearching && !model.submitted { browse }
+            else if model.query.isEmpty { recent }
+            else if !model.submitted { suggestions }
+            else { results }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
             if model.sourceOptions.count > 1 {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(model.sourceOptions) { option in
-                            let selected = model.selectedSourceID == option.id
-                            Button {
-                                guard model.selectedSourceID != option.id else { return }
-                                model.selectedSourceID = option.id
-                                model.onSourceChange?(option.id)
-                            } label: {
-                                Text(option.title)
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .foregroundStyle(selected ? Color.white : Color.primary)
-                                    .background(selected ? Color.accentColor : Color(.secondarySystemFill), in: .capsule)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? [.isSelected] : [])
-                        }
-                    }
-                    .padding(.horizontal, horizontalMargin)
-                    .padding(.vertical, 6)
-                }
-                .scrollIndicators(.hidden)
-            }
-            Group {
-                if !model.isSearching && !model.submitted { browse }
-                else if model.query.isEmpty { recent }
-                else if !model.submitted { suggestions }
-                else { results }
+                sourceSwitcherBar
             }
         }
         .background(Color(.systemBackground))
@@ -52,6 +29,80 @@ public struct SearchPageView: View {
         .libraryHomeNavigation(title: pageText("搜索"))
         .toolbarTitleDisplayMode(.inlineLarge)
         .libraryRootAccountButton()
+    }
+
+    private var sourceSwitcherBar: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if model.subSourceOptions.count > 1 {
+                    let currentSubTitle = model.subSourceOptions.first(where: { $0.id == model.selectedSubSourceID })?.title
+                        ?? model.subSourceOptions.first?.title
+                        ?? ""
+                    Menu {
+                        ForEach(model.subSourceOptions) { option in
+                            Button {
+                                guard model.selectedSubSourceID != option.id else { return }
+                                model.selectedSubSourceID = option.id
+                                model.onSubSourceChange?(option.id)
+                            } label: {
+                                if model.selectedSubSourceID == option.id {
+                                    Label(option.title, systemImage: "checkmark")
+                                } else {
+                                    Text(option.title)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(currentSubTitle)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Color.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.tertiarySystemFill), in: .capsule)
+                        .frame(minHeight: 40)
+                        .contentShape(.capsule)
+                    }
+                    .padding(.leading, horizontalMargin)
+
+                    Divider()
+                        .frame(height: 18)
+                }
+
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(model.sourceOptions) { option in
+                            let selected = model.selectedSourceID == option.id
+                            Button {
+                                guard model.selectedSourceID != option.id else { return }
+                                model.selectedSourceID = option.id
+                                model.onSourceChange?(option.id)
+                            } label: {
+                                Text(option.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                                    .background(selected ? Color.accentColor : Color.clear, in: .capsule)
+                                    .frame(minHeight: 40)
+                                    .contentShape(.capsule)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? [.isSelected] : [])
+                        }
+                    }
+                    .padding(.leading, model.subSourceOptions.count > 1 ? 0 : horizontalMargin)
+                    .padding(.trailing, horizontalMargin)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .padding(.vertical, 4)
+            Divider()
+        }
+        .background(.bar)
     }
 
     private var browse: some View {

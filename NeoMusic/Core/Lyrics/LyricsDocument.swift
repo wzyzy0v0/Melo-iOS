@@ -1,10 +1,18 @@
 import Foundation
 
+struct LyricsWord: Equatable, Sendable {
+    let startTime: TimeInterval
+    let endTime: TimeInterval
+    let text: String
+}
+
 struct LyricsLine: Identifiable, Equatable, Sendable {
     let id: Int
     let time: TimeInterval
+    var endTime: TimeInterval? = nil
     let text: String
     var translation: String = ""
+    var words: [LyricsWord] = []
 }
 
 struct LyricsDocument: Equatable, Sendable {
@@ -53,15 +61,196 @@ struct LyricsDocument: Equatable, Sendable {
     }
 
     static func merge(original: String, translation: String, source: String = "") -> Self {
-        let translated = parse(translation)
+        let cleanedOriginal = sanitizeJSONCreditLines(original)
+        let cleanedTranslation = sanitizeJSONCreditLines(translation)
+        if let enhanced = parseEnhancedLRC(cleanedOriginal, translation: cleanedTranslation, source: source),
+           !enhanced.lines.isEmpty {
+            return enhanced
+        }
+        let translated = parse(cleanedTranslation)
         let hasTranslatedLines = translated.lines.contains { !$0.text.isEmpty }
         guard hasTranslatedLines else {
-            return decodeSingleStream(original, source: source)
+            return decodeSingleStream(cleanedOriginal, source: source)
         }
-        let base = parse(original)
+        let base = parse(cleanedOriginal)
         guard !base.lines.isEmpty else { return base }
         let lines = attachTranslations(base.lines, from: translated.lines)
         return Self(lines: lines, plainText: lines.map(\.text).joined(separator: "\n"), source: source)
+    }
+
+    static func parseYRC(_ raw: String, translation: String = "", source: String = "") -> Self {
+        let cleaned = sanitizeJSONCreditLines(raw)
+        let linePattern = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#)
+        let wordPattern = try? NSRegularExpression(pattern: #"\((\d+),(\d+),\d+\)([^\(]*)"#)
+        var parsed: [LyricsLine] = []
+        let rows = cleaned.split(whereSeparator: \.isNewline)
+        for row in rows {
+            let trimmed = String(row).trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty,
+                  let lp = linePattern,
+                  let lm = lp.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)),
+                  lm.numberOfRanges >= 4 else { continue }
+            let ns = trimmed as NSString
+            let startMs = Double(ns.substring(with: lm.range(at: 1))) ?? 0
+            let durMs = Double(ns.substring(with: lm.range(at: 2))) ?? 0
+            let body = ns.substring(with: lm.range(at: 3))
+            guard let wp = wordPattern else { continue }
+            let bodyNS = body as NSString
+            let matches = wp.matches(in: body, range: NSRange(location: 0, length: bodyNS.length))
+            var words: [LyricsWord] = []
+            var lineText = ""
+            for wm in matches where wm.numberOfRanges >= 4 {
+                let wStart = (Double(bodyNS.substring(with: wm.range(at: 1))) ?? startMs) / 1000.0
+                let wDur = (Double(bodyNS.substring(with: wm.range(at: 2))) ?? 0) / 1000.0
+                let wText = bodyNS.substring(with: wm.range(at: 3))
+                if !wText.isEmpty {
+                    words.append(LyricsWord(startTime: wStart, endTime: max(wStart, wStart + wDur), text: wText))
+                    lineText.append(wText)
+                }
+            }
+            guard !lineText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let lineStart = startMs / 1000.0
+            let lineEnd = max(lineStart, (startMs + durMs) / 1000.0)
+            parsed.append(LyricsLine(id: parsed.count, time: lineStart, endTime: lineEnd, text: lineText, words: words))
+        }
+        guard !parsed.isEmpty else { return Self(source: source) }
+        parsed.sort { $0.time < $1.time }
+        let reindexed = parsed.enumerated().map { idx, line in
+            LyricsLine(id: idx, time: line.time, endTime: line.endTime, text: line.text, translation: line.translation, words: line.words)
+        }
+        let cleanedTrans = sanitizeJSONCreditLines(translation)
+        let transDoc = parse(cleanedTrans)
+        let finalLines = transDoc.lines.contains(where: { !$0.text.isEmpty })
+            ? attachTranslationsFlexible(reindexed, from: transDoc.lines, toleranceMS: 650)
+            : reindexed
+        return Self(lines: finalLines, plainText: finalLines.map(\.text).joined(separator: "\n"), source: source)
+    }
+
+    private static func parseEnhancedLRC(_ raw: String, translation: String, source: String) -> Self? {
+        guard raw.contains("<") else { return nil }
+        let linePattern = try? NSRegularExpression(pattern: #"^\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\](.*)$"#)
+        let wordPattern = try? NSRegularExpression(pattern: #"<(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?>([^<]*)"#)
+        var parsed: [LyricsLine] = []
+        for row in raw.split(whereSeparator: \.isNewline) {
+            let trimmed = String(row).trimmingCharacters(in: .whitespaces)
+            guard let lp = linePattern,
+                  let lm = lp.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)),
+                  lm.numberOfRanges >= 5 else { continue }
+            let ns = trimmed as NSString
+            let rest = ns.substring(with: lm.range(at: 4))
+            guard rest.contains("<"), let wp = wordPattern else { continue }
+            let lineStart = parseSimpleTime(
+                min: ns.substring(with: lm.range(at: 1)),
+                sec: ns.substring(with: lm.range(at: 2)),
+                frac: lm.range(at: 3).location != NSNotFound ? ns.substring(with: lm.range(at: 3)) : nil
+            )
+            let restNS = rest as NSString
+            let wMatches = wp.matches(in: rest, range: NSRange(location: 0, length: restNS.length))
+            var words: [LyricsWord] = []
+            for wm in wMatches where wm.numberOfRanges >= 5 {
+                let wt = parseSimpleTime(
+                    min: restNS.substring(with: wm.range(at: 1)),
+                    sec: restNS.substring(with: wm.range(at: 2)),
+                    frac: wm.range(at: 3).location != NSNotFound ? restNS.substring(with: wm.range(at: 3)) : nil
+                )
+                let text = restNS.substring(with: wm.range(at: 4))
+                if !text.isEmpty {
+                    words.append(LyricsWord(startTime: wt, endTime: wt, text: text))
+                }
+            }
+            guard !words.isEmpty else { continue }
+            for i in words.indices {
+                let end = i + 1 < words.count ? words[i + 1].startTime : words[i].startTime + 0.45
+                words[i] = LyricsWord(startTime: words[i].startTime, endTime: max(words[i].startTime, end), text: words[i].text)
+            }
+            let joined = words.map(\.text).joined()
+            parsed.append(LyricsLine(id: parsed.count, time: lineStart, endTime: words.last?.endTime, text: joined, words: words))
+        }
+        guard !parsed.isEmpty else { return nil }
+        let transDoc = parse(translation)
+        let finalLines = transDoc.lines.contains(where: { !$0.text.isEmpty })
+            ? attachTranslationsFlexible(parsed, from: transDoc.lines, toleranceMS: 650)
+            : parsed
+        return Self(lines: finalLines, plainText: finalLines.map(\.text).joined(separator: "\n"), source: source)
+    }
+
+    private static func parseSimpleTime(min: String, sec: String, frac: String?) -> TimeInterval {
+        let m = Double(min) ?? 0
+        let s = Double(sec) ?? 0
+        var ms: Double = 0
+        if let frac, !frac.isEmpty {
+            let padded = frac.count == 2 ? (frac + "0") : String(frac.prefix(3)).padding(toLength: 3, withPad: "0", startingAt: 0)
+            ms = Double(padded) ?? 0
+        }
+        return m * 60 + s + ms / 1000.0
+    }
+
+    private static let creditNoisePattern = try? NSRegularExpression(
+        pattern: #"(营销运营|项目总监|项目协力|项目统筹|音乐发行|出品人|出品方|统筹|宣传|企划|视觉|平面|美术|文案|版权|OP\s*[:：]|SP\s*[:：]|ISRC|母带工程|录音室|混音室|艺人统筹|监制|发行方|制作公司|推广|合作)"#,
+        options: .caseInsensitive
+    )
+
+    private static func sanitizeJSONCreditLines(_ raw: String) -> String {
+        guard raw.contains("{\"") else { return raw }
+        var output: [String] = []
+        let prefixRegex = try? NSRegularExpression(pattern: #"^(\[\d{1,3}:\d{2}(?:\.\d{1,3})?\])\s*(\{.*\})$"#)
+        for line in raw.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let trimmed = String(line).trimmingCharacters(in: .whitespaces)
+            var prefix: String?
+            var candidate = trimmed
+            if let pr = prefixRegex,
+               let m = pr.firstMatch(in: trimmed, range: NSRange(location: 0, length: (trimmed as NSString).length)),
+               m.numberOfRanges >= 3 {
+                let ns = trimmed as NSString
+                prefix = ns.substring(with: m.range(at: 1))
+                candidate = ns.substring(with: m.range(at: 2))
+            }
+            if candidate.hasPrefix("{"), candidate.hasSuffix("}"),
+               (candidate.contains("\"c\"") || candidate.contains("\"tx\"")) {
+                guard let data = candidate.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let parts = obj["c"] as? [[String: Any]] else {
+                    continue
+                }
+                let text = parts.compactMap { $0["tx"] as? String }.joined()
+                    .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty || text.contains("http://") || text.contains("https://") { continue }
+                if let noise = creditNoisePattern,
+                   noise.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil {
+                    continue
+                }
+                if let tVal = (obj["t"] as? NSNumber)?.intValue, tVal >= 0 {
+                    let mm = tVal / 60000
+                    let ss = (tVal % 60000) / 1000
+                    let cs = (tVal % 1000) / 10
+                    let tag = prefix ?? String(format: "[%02d:%02d.%02d]", mm, ss, cs)
+                    output.append("\(tag)\(text)")
+                }
+                continue
+            }
+            output.append(String(line))
+        }
+        return output.joined(separator: "\n")
+    }
+
+    private static func attachTranslationsFlexible(_ baseLines: [LyricsLine], from translatedLines: [LyricsLine], toleranceMS: Int) -> [LyricsLine] {
+        let nonEmptyTranslated = translatedLines.filter { !$0.text.isEmpty }
+        return baseLines.map { line in
+            let lineMS = Int((line.time * 1000).rounded())
+            var bestText = ""
+            var bestDiff = toleranceMS + 1
+            for cand in nonEmptyTranslated {
+                let diff = abs(Int((cand.time * 1000).rounded()) - lineMS)
+                if diff < bestDiff {
+                    bestDiff = diff
+                    bestText = cand.text
+                }
+            }
+            var copy = line
+            copy.translation = bestText
+            return copy
+        }
     }
 
     private static func decodeSingleStream(_ text: String, source: String) -> Self {

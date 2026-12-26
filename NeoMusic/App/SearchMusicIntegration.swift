@@ -45,18 +45,24 @@ final class SearchMusicIntegration {
 
     func connect() {
         guard !connected else { return }; connected = true
-        model.sourceOptions = [
-            .init(id: "netease", title: "网易云"),
-            .init(id: "lx:tx", title: "LX · QQ"),
-            .init(id: "lx:kw", title: "LX · 酷我"),
-            .init(id: "lx:wy", title: "LX · 网易云"),
-        ]
-        model.onSourceChange = { [weak self] _ in
+        rebuildLXSourceOptions()
+        observeLXSources()
+        model.onSourceChange = { [weak self] nextID in
             guard let self else { return }
+            self.updateSubSources(for: nextID)
             self.model.cachedGroups = [:]
             self.model.groups = []
             self.model.error = nil
             self.model.hasMore = false
+            if self.model.submitted, !self.model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.runQuery(force: true)
+            }
+        }
+        model.onSubSourceChange = { [weak self] _ in
+            guard let self else { return }
+            self.model.cachedGroups = [:]
+            self.model.groups = []
+            self.model.error = nil
             if self.model.submitted, !self.model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.runQuery(force: true)
             }
@@ -223,6 +229,58 @@ final class SearchMusicIntegration {
         return task
     }
 
+    private func observeLXSources() {
+        withObservationTracking {
+            _ = MeloLXScriptEngine.shared.sources
+            _ = MeloLXScriptEngine.shared.healthBySourceID
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeLXSources() }
+        }
+        rebuildLXSourceOptions()
+    }
+
+    private func rebuildLXSourceOptions() {
+        let engine = MeloLXScriptEngine.shared
+        var options: [SearchSourceOption] = [.init(id: "netease", title: "网易云")]
+        if engine.sources.isEmpty {
+            options.append(.init(id: "lx:empty", title: "LX 音源"))
+        } else {
+            for script in engine.sources where script.isEnabled {
+                let label = engine.isUnavailable(id: script.id)
+                    ? "LX · \(script.name)（不可用）"
+                    : "LX · \(script.name)"
+                options.append(.init(id: "lx-script:\(script.id)", title: label))
+            }
+        }
+        if model.sourceOptions != options {
+            model.sourceOptions = options
+            if !options.contains(where: { $0.id == model.selectedSourceID }) {
+                model.selectedSourceID = "netease"
+            }
+        }
+        updateSubSources(for: model.selectedSourceID)
+    }
+
+    private func updateSubSources(for sourceID: String) {
+        guard sourceID.hasPrefix("lx-script:") else {
+            if !model.subSourceOptions.isEmpty { model.subSourceOptions = [] }
+            model.selectedSubSourceID = ""
+            return
+        }
+        let scriptID = String(sourceID.dropFirst("lx-script:".count))
+        let declared = MeloLXScriptEngine.shared.sources.first(where: { $0.id == scriptID })?.supportedSources ?? [:]
+        let codes = declared.isEmpty
+            ? ["tx", "kw", "kg", "wy"]
+            : MeloLXPlatformCatalog.orderedCodes(Array(declared.keys))
+        let options = codes.map { SearchSourceOption(id: $0, title: MeloLXPlatformCatalog.displayName(for: $0)) }
+        if model.subSourceOptions != options {
+            model.subSourceOptions = options
+        }
+        if !options.contains(where: { $0.id == model.selectedSubSourceID }) {
+            model.selectedSubSourceID = options.first?.id ?? "tx"
+        }
+    }
+
     @discardableResult
     private func runLXQuery(query: String, sourceID: String, submitted: Bool, force: Bool) -> Task<Void, Never>? {
         queryTask?.cancel()
@@ -233,13 +291,18 @@ final class SearchMusicIntegration {
             model.groups = []
             return nil
         }
-        guard MeloLXScriptEngine.shared.hasEnabledSources else {
+        guard MeloLXScriptEngine.shared.hasEnabledSources, sourceID != "lx:empty" else {
             model.isLoading = false
             model.groups = []
             model.error = "请先在「设置 → 补充音源 (LX 脚本)」导入并启用 LX 脚本"
             return nil
         }
-        guard let platform = MeloLXSearchPlatform.from(searchSourceID: sourceID) else { return nil }
+        let scriptID: String? = sourceID.hasPrefix("lx-script:")
+            ? String(sourceID.dropFirst("lx-script:".count))
+            : nil
+        let platformCode = model.selectedSubSourceID.isEmpty ? "tx" : model.selectedSubSourceID
+        let platformLabel = MeloLXPlatformCatalog.displayName(for: platformCode)
+        let scriptName = scriptID.flatMap { sid in MeloLXScriptEngine.shared.sources.first(where: { $0.id == sid })?.name }
         model.isLoading = true
         model.error = nil
         model.hasMore = false
@@ -248,23 +311,28 @@ final class SearchMusicIntegration {
             guard let self else { return }
             do {
                 let tracks: [MeloLXSearchTrack]
-                if platform == .wy, let store = self.store, self.isCurrentSession {
+                if platformCode == "wy", let store = self.store, self.isCurrentSession {
                     await store.search(query, kind: .song, force: force)
                     guard self.queryID == id, !Task.isCancelled else { return }
                     tracks = (store.page?.groups.flatMap(\.items) ?? []).compactMap { resource in
                         guard let song = resource.song else { return nil }
                         return MeloLXSearchTrack(
-                            platform: .wy,
+                            platformCode: "wy",
                             rawID: String(song.id),
                             title: song.title,
                             artist: song.artist,
                             album: song.album,
                             durationSeconds: max(0, Int(song.duration.rounded())),
-                            artworkURL: song.artworkURL
+                            artworkURL: song.artworkURL,
+                            preferredScriptID: scriptID
                         )
                     }
                 } else {
-                    tracks = try await MeloLXSearchClient.search(query: query, platform: platform)
+                    tracks = try await MeloLXSearchClient.search(
+                        query: query,
+                        platformCode: platformCode,
+                        preferredScriptID: scriptID
+                    )
                 }
                 guard self.queryID == id, !Task.isCancelled else { return }
                 MeloLXTrackRegistry.shared.register(tracks)
@@ -281,11 +349,12 @@ final class SearchMusicIntegration {
                         duration: track.durationSeconds
                     )
                     self.publishedSongs[song.id] = song
+                    let badge = scriptName.map { "\($0) · \(platformLabel)" } ?? "LX \(platformLabel)"
                     return MusicSearchItem(
                         id: track.id,
                         kind: .song,
                         title: track.title,
-                        subtitle: "\(track.artist) · LX \(platform.displayName)",
+                        subtitle: "\(track.artist) · \(badge)",
                         artwork: .missing,
                         song: song,
                         route: nil
@@ -294,7 +363,7 @@ final class SearchMusicIntegration {
                 let group = MusicSearchGroup(kind: .song, items: items, hasMore: false)
                 self.model.groups = items.isEmpty ? [] : [group]
                 self.model.cachedGroups[self.model.kind] = self.model.groups
-                self.model.error = items.isEmpty ? "没有在 LX · \(platform.displayName) 找到相关歌曲" : nil
+                self.model.error = items.isEmpty ? "没有在 \(platformLabel) 找到相关歌曲" : nil
                 self.model.isLoading = false
                 self.publishSongs()
             } catch is CancellationError {

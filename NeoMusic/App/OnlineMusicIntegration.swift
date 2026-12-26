@@ -136,7 +136,11 @@ final class OnlineLibraryIntegration {
             if let lxTrack = MeloLXTrackRegistry.shared.track(for: id) {
                 let lx = MeloLXScriptEngine.shared
                 let choice = MeloAudioSourceOverrideStore.shared.choice(for: id)
-                let preferredScriptID: String? = if case .lxScript(let scriptID) = choice { scriptID } else { nil }
+                let preferredScriptID: String? = if case .lxScript(let scriptID) = choice {
+                    scriptID
+                } else {
+                    lxTrack.preferredScriptID
+                }
                 let level = music?.playbackQuality.rawValue ?? "lossless"
                 let result = try await lx.resolvePlayableURL(
                     trackKey: id,
@@ -145,8 +149,9 @@ final class OnlineLibraryIntegration {
                     artist: lxTrack.artist,
                     album: lxTrack.album,
                     preferredNeteaseLevel: level,
-                    platform: lxTrack.platform.rawValue,
-                    preferredScriptID: preferredScriptID
+                    platform: lxTrack.platformCode,
+                    preferredScriptID: preferredScriptID,
+                    allowFallbackOnFailure: true
                 )
                 let qualityRaw: String = switch result.badge.qualityCode.lowercased() {
                 case "flac24bit": NeteaseMusicQuality.hiRes.rawValue
@@ -365,20 +370,48 @@ final class OnlineLibraryIntegration {
     func connectLyrics() async {
         guard let music = account.music else { return }
         let downloads = account.downloads
-        await container.referenceLibrary.reader.configureRemoteLyrics { [weak music, weak downloads] id in
+        await container.referenceLibrary.reader.configureRemoteLyrics { [weak music, weak downloads, weak container] id in
             try Task.checkCancellation()
             let choice = MeloLyricsSourceOverrideStore.shared.choice(for: id)
 
+            let onUpgrade: @MainActor @Sendable (String) -> Void = { upgradedID in
+                Task { @MainActor in
+                    await container?.referenceLibrary.reader.invalidate(trackID: upgradedID)
+                    container?.referenceLibrary.contentRevision &+= 1
+                }
+            }
+
             if let lxTrack = MeloLXTrackRegistry.shared.track(for: id) {
-                guard let fallback = await MeloLRCLIBClient.fetchFallbackLRC(
+                if choice == .qq,
+                   let cand = await MeloExtraLyricsClient.fetchQQ(title: lxTrack.title, artist: lxTrack.artist, durationSeconds: lxTrack.durationSeconds) {
+                    return try await LyricsDocument.onlineLyrics(original: cand.original, translation: cand.translation, source: cand.label)
+                }
+                if choice == .kugou,
+                   let cand = await MeloExtraLyricsClient.fetchKugou(title: lxTrack.title, artist: lxTrack.artist, durationSeconds: lxTrack.durationSeconds) {
+                    return try await LyricsDocument.onlineLyrics(original: cand.original, translation: "", source: cand.label)
+                }
+                if choice == .lrclib,
+                   let cand = await MeloExtraLyricsClient.fetchLRCLIB(title: lxTrack.title, artist: lxTrack.artist, album: lxTrack.album, durationSeconds: lxTrack.durationSeconds) {
+                    return try await LyricsDocument.onlineLyrics(original: cand.original, translation: "", source: cand.label)
+                }
+                guard let winner = await MeloLyricsRaceEngine.resolveFastestThenUpgrade(
+                    trackID: id,
                     title: lxTrack.title,
                     artist: lxTrack.artist,
                     album: lxTrack.album,
-                    durationSeconds: lxTrack.durationSeconds > 0 ? lxTrack.durationSeconds : nil
+                    durationSeconds: lxTrack.durationSeconds,
+                    nativeFetcher: nil,
+                    onUpgrade: onUpgrade
                 ) else {
                     return LyricsDocument()
                 }
-                return try await LyricsDocument.onlineLyrics(original: fallback, translation: "")
+                return try await LyricsDocument.onlineLyrics(
+                    original: winner.original,
+                    translation: winner.translation,
+                    yrc: winner.yrc,
+                    yrcTranslation: winner.yrcTranslation,
+                    source: winner.label
+                )
             }
 
             guard let parts = OnlineSongIdentity.parse(id) else {
@@ -394,37 +427,83 @@ final class OnlineLibraryIntegration {
                 throw NeteaseAccountError.authenticationRequired
             }
             let revision = music.sessionRevision
-            if choice == .lrclib {
-                if let song = music.songs[parts.song],
-                   let lrc = await MeloLRCLIBClient.fetchFallbackLRC(
-                       title: song.title,
-                       artist: song.artist,
-                       album: song.album,
-                       durationSeconds: song.duration > 0 ? Int(song.duration.rounded()) : nil
-                   ) {
-                    let doc = try await LyricsDocument.onlineLyrics(original: lrc, translation: "")
+            let meta = music.songs[parts.song]
+            let title = meta?.title ?? ""
+            let artist = meta?.artist ?? ""
+            let album = meta?.album ?? ""
+            let dur = meta.map { $0.duration > 0 ? Int($0.duration.rounded()) : 0 } ?? 0
+
+            switch choice {
+            case .qq:
+                if let cand = await MeloExtraLyricsClient.fetchQQ(title: title, artist: artist, durationSeconds: dur) {
+                    let doc = try await LyricsDocument.onlineLyrics(original: cand.original, translation: cand.translation, source: cand.label)
                     guard revision == music.sessionRevision else { throw CancellationError() }
                     return doc
                 }
                 return LyricsDocument()
+            case .kugou:
+                if let cand = await MeloExtraLyricsClient.fetchKugou(title: title, artist: artist, durationSeconds: dur) {
+                    let doc = try await LyricsDocument.onlineLyrics(original: cand.original, translation: "", source: cand.label)
+                    guard revision == music.sessionRevision else { throw CancellationError() }
+                    return doc
+                }
+                return LyricsDocument()
+            case .lrclib:
+                if let cand = await MeloExtraLyricsClient.fetchLRCLIB(title: title, artist: artist, album: album, durationSeconds: dur) {
+                    let doc = try await LyricsDocument.onlineLyrics(original: cand.original, translation: "", source: cand.label)
+                    guard revision == music.sessionRevision else { throw CancellationError() }
+                    return doc
+                }
+                return LyricsDocument()
+            case .netease, .neteaseOriginalOnly:
+                let lyrics = try await music.lyrics(songID: parts.song)
+                let trans = (choice == .neteaseOriginalOnly) ? "" : lyrics.translation
+                let yrcTrans = (choice == .neteaseOriginalOnly) ? "" : lyrics.yrcTranslation
+                let doc = try await LyricsDocument.onlineLyrics(
+                    original: lyrics.original,
+                    translation: trans,
+                    yrc: lyrics.yrc,
+                    yrcTranslation: yrcTrans,
+                    source: "网易云音乐"
+                )
+                guard revision == music.sessionRevision else { throw CancellationError() }
+                return doc
+            case .auto:
+                let nativeSongID = parts.song
+                let winner = await MeloLyricsRaceEngine.resolveFastestThenUpgrade(
+                    trackID: id,
+                    title: title,
+                    artist: artist,
+                    album: album,
+                    durationSeconds: dur,
+                    nativeFetcher: { [weak music] in
+                        guard let music, let l = try? await music.lyrics(songID: nativeSongID) else { return nil }
+                        let q = MeloLyricsScoring.lyricQualityScore(original: l.original, translation: l.translation, yrc: l.yrc)
+                        guard q.score > 0 else { return nil }
+                        return MeloLyricCandidatePayload(
+                            provider: .native,
+                            label: "网易云音乐",
+                            original: l.original,
+                            translation: l.translation,
+                            yrc: l.yrc,
+                            yrcTranslation: l.yrcTranslation,
+                            matchScore: 60,
+                            qualityScore: q.score,
+                            isExactNative: true
+                        )
+                    },
+                    onUpgrade: onUpgrade
+                )
+                guard revision == music.sessionRevision else { throw CancellationError() }
+                guard let winner else { return LyricsDocument() }
+                return try await LyricsDocument.onlineLyrics(
+                    original: winner.original,
+                    translation: winner.translation,
+                    yrc: winner.yrc,
+                    yrcTranslation: winner.yrcTranslation,
+                    source: winner.label
+                )
             }
-            let lyrics = try await music.lyrics(songID: parts.song)
-            var originalText = lyrics.original
-            let translationText = (choice == .neteaseOriginalOnly) ? "" : lyrics.translation
-            if choice == .auto,
-               originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               let song = music.songs[parts.song],
-               let fallback = await MeloLRCLIBClient.fetchFallbackLRC(
-                   title: song.title,
-                   artist: song.artist,
-                   album: song.album,
-                   durationSeconds: song.duration > 0 ? Int(song.duration.rounded()) : nil
-               ) {
-                originalText = fallback
-            }
-            let document = try await LyricsDocument.onlineLyrics(original: originalText, translation: translationText)
-            guard revision == music.sessionRevision else { throw CancellationError() }
-            return document
         }
     }
 

@@ -2,6 +2,35 @@ import FrontAMCore
 import SwiftUI
 import UIKit
 
+public enum PlayerBackdropEffectMode: String, CaseIterable, Identifiable, Sendable {
+    case fluid
+    case aurora
+    case soft
+    case off
+
+    public static let storageKey = "melo.player.backdropEffect"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .fluid: "流光丝绸"
+        case .aurora: "极光丝带"
+        case .soft: "柔和流云"
+        case .off: "关闭（静态渐变）"
+        }
+    }
+
+    public var shaderMode: Float {
+        switch self {
+        case .fluid: 0
+        case .aurora: 1
+        case .soft: 2
+        case .off: 0
+        }
+    }
+}
+
 struct NowPlayingArtworkBackdrop: View {
     let artworkURL: URL?
     var trackID: String? = nil
@@ -16,10 +45,14 @@ struct NowPlayingArtworkBackdrop: View {
     @Environment(PlayerServices.self) private var services: PlayerServices?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.playerVisualsActive) private var visualsActive
+    @AppStorage(PlayerBackdropEffectMode.storageKey) private var effectModeRaw = PlayerBackdropEffectMode.fluid.rawValue
     @State private var palette: NowPlayingBackdropPalette?
-    @State private var haloImage: UIImage?
     @State private var renderedTrackID: String?
     @State private var hasDisplayedPalette = false
+
+    private var effectMode: PlayerBackdropEffectMode {
+        PlayerBackdropEffectMode(rawValue: effectModeRaw) ?? .fluid
+    }
 
     init(
         artworkURL: URL?,
@@ -53,7 +86,7 @@ struct NowPlayingArtworkBackdrop: View {
     }
 
     private var animatesGradient: Bool {
-        canPrepare && isPlaying && !accessibilityReduceMotion
+        canPrepare && isPlaying && !accessibilityReduceMotion && effectMode != .off
     }
 
     private var crossfadesTracks: Bool {
@@ -71,14 +104,12 @@ struct NowPlayingArtworkBackdrop: View {
     var body: some View {
         let currentRequest = canPrepare ? BackdropRequestID(url: artworkURL, trackID: trackID) : nil
         let nextRequest = canPrepare && nextArtworkURL != artworkURL ? nextArtworkURL : nil
+        let activePalette = displayedPalette ?? .fallback
         GeometryReader { proxy in
             ZStack {
                 Color.black
-
-                if let displayedPalette {
-                    mesh(for: displayedPalette)
-                        .transition(.opacity)
-                }
+                backdropView(for: activePalette, size: proxy.size)
+                    .transition(.opacity)
             }
             .animation(crossfadesTracks && hasDisplayedPalette ? .easeInOut(duration: 0.6) : nil,
                        value: displayedPalette)
@@ -102,18 +133,14 @@ struct NowPlayingArtworkBackdrop: View {
             guard let artworkURL = currentRequest.url else {
                 if currentRequest.trackID == nil || renderedTrackID != currentRequest.trackID {
                     palette = nil
-                    haloImage = nil
                 }
                 return
             }
-            async let nextPalette = loadPalette(for: artworkURL)
-            async let nextHalo = loadHaloImage(for: artworkURL)
-            let (resolvedPalette, resolvedHalo) = await (nextPalette, nextHalo)
+            let nextPalette = await loadPalette(for: artworkURL)
             guard !Task.isCancelled else { return }
-            if resolvedPalette == nil, currentRequest.trackID != nil, renderedTrackID == currentRequest.trackID { return }
+            if nextPalette == nil, currentRequest.trackID != nil, renderedTrackID == currentRequest.trackID { return }
             renderedTrackID = currentRequest.trackID
-            palette = resolvedPalette
-            if let resolvedHalo { haloImage = resolvedHalo }
+            palette = nextPalette
         }
         .task(id: nextRequest) {
             if let nextRequest {
@@ -122,14 +149,30 @@ struct NowPlayingArtworkBackdrop: View {
         }
     }
 
-    private func mesh(for palette: NowPlayingBackdropPalette) -> some View {
-        NowPlayingMeshBackdrop(
-            palette: palette,
-            haloImage: haloImage,
-            animates: animatesGradient,
-            reduceMotion: accessibilityReduceMotion
-        )
+    @ViewBuilder
+    private func backdropView(for palette: NowPlayingBackdropPalette, size: CGSize) -> some View {
+        if effectMode != .off && !accessibilityReduceMotion {
+            NowPlayingMetalFluidBackdrop(
+                palette: palette,
+                effectMode: effectMode,
+                size: size,
+                animates: animatesGradient
+            )
+        } else {
+            MeshGradient(
+                width: NowPlayingBackdropPalette.columns,
+                height: NowPlayingBackdropPalette.rows,
+                points: Self.staticPoints,
+                colors: palette.swatches.map(\.color)
+            )
+        }
     }
+
+    private static let staticPoints: [SIMD2<Float>] = [
+        SIMD2<Float>(0, 0), SIMD2<Float>(0.5, 0), SIMD2<Float>(1, 0),
+        SIMD2<Float>(0, 0.5), SIMD2<Float>(0.5, 0.5), SIMD2<Float>(1, 0.5),
+        SIMD2<Float>(0, 1), SIMD2<Float>(0.5, 1), SIMD2<Float>(1, 1),
+    ]
 
     private func loadPalette(for url: URL) async -> NowPlayingBackdropPalette? {
         let cache = NowPlayingBackdropCache.shared
@@ -139,80 +182,58 @@ struct NowPlayingArtworkBackdrop: View {
             try? await artwork?.load(request)
         }
     }
-
-    private func loadHaloImage(for url: URL) async -> UIImage? {
-        let request = PlayerArtworkRequest(url: url, pixelWidth: 160, pixelHeight: 160)
-        if let cached = services?.artwork.cached(request) { return cached }
-        return try? await services?.artwork.load(request)
-    }
 }
 
-private struct NowPlayingMeshBackdrop: View {
+private struct NowPlayingMetalFluidBackdrop: View {
     let palette: NowPlayingBackdropPalette
-    let haloImage: UIImage?
+    let effectMode: PlayerBackdropEffectMode
+    let size: CGSize
     let animates: Bool
-    let reduceMotion: Bool
 
     @State private var clock = PausableAnimationClock()
 
-    private var runs: Bool { animates && !reduceMotion }
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !runs)) { tick in
-            let elapsed = reduceMotion ? 0.0 : clock.elapsed(at: tick.date)
-            let waveA = Float(sin(elapsed * (2.0 * .pi / 15.0)))
-            let waveB = Float(cos(elapsed * (2.0 * .pi / 22.0)))
-            ZStack {
-                MeshGradient(
-                    width: NowPlayingBackdropPalette.columns,
-                    height: NowPlayingBackdropPalette.rows,
-                    points: points(waveA: waveA, waveB: waveB),
-                    colors: palette.swatches.map(\.color)
-                )
-
-                if let haloImage {
-                    GeometryReader { proxy in
-                        let side = max(proxy.size.width, proxy.size.height) * 1.45
-                        Image(uiImage: haloImage)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: side, height: side)
-                            .saturation(1.35)
-                            .blur(radius: 68)
-                            .rotationEffect(.degrees(elapsed * 4.5))
-                            .offset(
-                                x: CGFloat(waveA) * proxy.size.width * 0.14,
-                                y: CGFloat(waveB) * proxy.size.height * 0.09
-                            )
-                            .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-                            .opacity(0.34)
-                    }
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                }
-            }
-            .compositingGroup()
+        let colors = Self.extractFiveColors(from: palette)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animates)) { tick in
+            let elapsed = clock.elapsed(at: tick.date)
+            let shader = ShaderLibrary.bundle(.module).meloFluidBackdrop(
+                .float2(Float(max(1, size.width)), Float(max(1, size.height))),
+                .float(Float(elapsed * 0.75)),
+                .float(effectMode.shaderMode),
+                .color(colors.base),
+                .color(colors.c0),
+                .color(colors.c1),
+                .color(colors.c2),
+                .color(colors.c3)
+            )
+            Rectangle()
+                .fill(.black)
+                .colorEffect(shader)
         }
-        .onAppear { clock.setActive(runs) }
-        .onChange(of: runs) { _, active in clock.setActive(active) }
+        .onAppear { clock.setActive(animates) }
+        .onChange(of: animates) { _, active in clock.setActive(active) }
         .onDisappear { clock.setActive(false) }
     }
 
-    private func points(waveA: Float, waveB: Float) -> [SIMD2<Float>] {
-        let seed = palette.seed
-        func direction(_ bit: UInt64) -> Float { (seed >> bit) & 1 == 0 ? -1 : 1 }
-
-        let topX = 0.5 + 0.20 * waveA * direction(1)
-        let leftY = 0.5 + 0.18 * waveB * direction(3)
-        let centerX = 0.5 + 0.22 * waveB * direction(5)
-        let centerY = 0.5 + 0.20 * waveA * direction(7)
-        let rightY = 0.5 + 0.18 * waveA * direction(9)
-        let bottomX = 0.5 + 0.20 * waveB * direction(11)
-
-        return [
-            SIMD2<Float>(0, 0), SIMD2<Float>(topX, 0), SIMD2<Float>(1, 0),
-            SIMD2<Float>(0, leftY), SIMD2<Float>(centerX, centerY), SIMD2<Float>(1, rightY),
-            SIMD2<Float>(0, 1), SIMD2<Float>(bottomX, 1), SIMD2<Float>(1, 1),
-        ]
+    private static func extractFiveColors(
+        from palette: NowPlayingBackdropPalette
+    ) -> (base: Color, c0: Color, c1: Color, c2: Color, c3: Color) {
+        let swatches = palette.swatches
+        func boosted(_ idx: Int, lift: Float, satBoost: Float) -> Color {
+            let s = swatches.indices.contains(idx) ? swatches[idx] : NowPlayingBackdropPalette.Swatch(red: 0.2, green: 0.24, blue: 0.34)
+            let r = s.red, g = s.green, b = s.blue
+            let luma = r * 0.299 + g * 0.587 + b * 0.114
+            let rr = min(max((luma + (r - luma) * satBoost) * lift, 0), 1)
+            let gg = min(max((luma + (g - luma) * satBoost) * lift, 0), 1)
+            let bb = min(max((luma + (b - luma) * satBoost) * lift, 0), 1)
+            return Color(.sRGB, red: Double(rr), green: Double(gg), blue: Double(bb), opacity: 1)
+        }
+        return (
+            base: boosted(7, lift: 0.62, satBoost: 1.15),
+            c0: boosted(0, lift: 1.18, satBoost: 1.40),
+            c1: boosted(4, lift: 1.06, satBoost: 1.35),
+            c2: boosted(2, lift: 1.24, satBoost: 1.45),
+            c3: boosted(6, lift: 1.10, satBoost: 1.30)
+        )
     }
 }

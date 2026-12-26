@@ -21,7 +21,21 @@ import Observation
                 let offset = MeloLyricOffsetStore.shared.offset(for: id)
                 guard offset != 0, !raw.lines.isEmpty else { return raw }
                 let shifted = raw.lines.map { line in
-                    PlayerLyricLine(id: line.id, time: max(0, line.time + offset), text: line.text, translation: line.translation)
+                    let shiftedWords = line.words.map { w in
+                        PlayerLyricWord(
+                            startTime: max(0, w.startTime + offset),
+                            endTime: max(0, w.endTime + offset),
+                            text: w.text
+                        )
+                    }
+                    return PlayerLyricLine(
+                        id: line.id,
+                        time: max(0, line.time + offset),
+                        text: line.text,
+                        translation: line.translation,
+                        endTime: line.endTime.map { max(0, $0 + offset) },
+                        words: shiftedWords
+                    )
                 }
                 return PlayerLyrics(lines: shifted, plainText: raw.plainText, source: raw.source)
             },
@@ -105,9 +119,21 @@ actor PlayerLyricsStoreAdapter {
 typealias ReferenceLyricsReader = PlayerLyricsStoreAdapter
 
 extension LyricsDocument {
-    @concurrent static func onlineLyrics(original: String, translation: String) async throws -> Self {
+    @concurrent static func onlineLyrics(
+        original: String,
+        translation: String,
+        yrc: String = "",
+        yrcTranslation: String = "",
+        source: String = "网易云音乐"
+    ) async throws -> Self {
         try Task.checkCancellation()
-        let document = merge(original: original, translation: translation, source: "网易云音乐")
+        let document: LyricsDocument
+        if !yrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let yrcDoc = parseYRC(yrc, translation: yrcTranslation.isEmpty ? translation : yrcTranslation, source: source)
+            document = yrcDoc.isEmpty ? merge(original: original, translation: translation, source: source) : yrcDoc
+        } else {
+            document = merge(original: original, translation: translation, source: source)
+        }
         try Task.checkCancellation()
         return document
     }
@@ -115,8 +141,15 @@ extension LyricsDocument {
 
 extension LyricsDocument {
     var playerLyrics: PlayerLyrics {
-        PlayerLyrics(lines: lines.map {
-            PlayerLyricLine(id: $0.id, time: $0.time, text: $0.text, translation: $0.translation)
+        PlayerLyrics(lines: lines.map { line in
+            PlayerLyricLine(
+                id: line.id,
+                time: line.time,
+                text: line.text,
+                translation: line.translation,
+                endTime: line.endTime,
+                words: line.words.map { PlayerLyricWord(startTime: $0.startTime, endTime: $0.endTime, text: $0.text) }
+            )
         }, plainText: plainText, source: source)
     }
 }

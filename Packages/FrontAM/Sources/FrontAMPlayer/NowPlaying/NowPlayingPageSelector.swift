@@ -84,24 +84,31 @@ struct NowPlayingPageSelector: View {
                     Text(badge)
                         .font(.system(size: max(8, 9 * scale), weight: .bold))
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.95))
+                        .nowPlayingPlusLighter(0.92)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 4.5 * scale)
-                        .padding(.vertical, 1.5 * scale)
+                        .frame(minWidth: 17 * scale, height: 15 * scale)
                         .background {
                             Capsule()
-                                .fill(.black.opacity(0.45))
-                                .overlay { Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5) }
+                                .fill(.white.opacity(NowPlayingVisualHierarchy.repeatBadgeOpacity))
+                                .blendMode(.plusLighter)
                         }
-                        .offset(x: 6 * scale, y: 2 * scale)
+                        .offset(x: 4 * scale, y: 1 * scale)
                         .accessibilityHidden(true)
                 }
             }
             .frame(width: 44 * scale, height: 44 * scale)
             .contentShape(.circle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            NowPlayingTransportButtonStyle(
+                reducesMotion: accessibilityReduceMotion,
+                springsBack: true,
+                diameter: 44 * scale,
+                showsHighlight: true
+            )
+        )
         .accessibilityLabel(badge.map { "评论，\($0) 条" } ?? "评论")
     }
 
@@ -252,17 +259,17 @@ struct NowPlayingPadBottomBar: View {
                     Text(badge)
                         .font(.system(size: max(8, 9 * s), weight: .bold))
                         .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.95))
+                        .nowPlayingPlusLighter(0.92)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 4.5 * s)
-                        .padding(.vertical, 1.5 * s)
+                        .frame(minWidth: 17 * s, height: 15 * s)
                         .background {
                             Capsule()
-                                .fill(.black.opacity(0.45))
-                                .overlay { Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5) }
+                                .fill(.white.opacity(NowPlayingVisualHierarchy.repeatBadgeOpacity))
+                                .blendMode(.plusLighter)
                         }
-                        .offset(x: 6 * s, y: 2 * s)
+                        .offset(x: 4 * s, y: 1 * s)
                         .accessibilityHidden(true)
                 }
             }

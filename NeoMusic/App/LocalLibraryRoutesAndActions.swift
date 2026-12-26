@@ -154,8 +154,14 @@ extension AppContainer {
                     }
                     for script in MeloLXScriptEngine.shared.sources {
                         let choice = MeloAudioSourceChoice.lxScript(id: script.id)
+                        let health = MeloLXScriptEngine.shared.health(for: script.id)
+                        let titleText: String = switch health {
+                        case .unavailable: "LX · \(script.name)（不可用·自动跳过）"
+                        case .available(let ms): "LX · \(script.name)（\(ms)ms）"
+                        default: "LX · \(script.name)"
+                        }
                         sourceItems.append(
-                            .init(id: "audio-lx-\(script.id)", title: "LX · \(script.name)", isSelected: currentChoice == choice) { [weak self] in
+                            .init(id: "audio-lx-\(script.id)", title: titleText, isSelected: currentChoice == choice) { [weak self] in
                                 guard let self else { return }
                                 MeloAudioSourceOverrideStore.shared.setChoice(choice, for: overrideKey)
                                 self.toasts.show(.info("已切换至 LX · \(script.name)"))
@@ -183,6 +189,7 @@ extension AppContainer {
                     ) { [weak self] in
                         guard let self else { return }
                         MeloLyricsSourceOverrideStore.shared.setChoice(option, for: track.id)
+                        MeloBestLyricsCache.shared.clear(for: track.id)
                         self.toasts.show(.info("歌词源已切换为「\(option.title)」"))
                         Task { @MainActor in
                             await self.referenceLibrary.reader.invalidate(trackID: track.id)
@@ -196,6 +203,25 @@ extension AppContainer {
                         title: "切换歌词源",
                         systemImage: "text.quote",
                         items: lyricsItems
+                    )
+                )
+                let currentEffectRaw = UserDefaults.standard.string(forKey: PlayerBackdropEffectMode.storageKey) ?? PlayerBackdropEffectMode.fluid.rawValue
+                let effectItems = PlayerBackdropEffectMode.allCases.map { mode in
+                    PlayerMenuSubmenuItem(
+                        id: "backdrop-\(mode.rawValue)",
+                        title: mode.title,
+                        isSelected: currentEffectRaw == mode.rawValue
+                    ) { [weak self] in
+                        UserDefaults.standard.set(mode.rawValue, forKey: PlayerBackdropEffectMode.storageKey)
+                        self?.toasts.show(.info("背景动效已切换为「\(mode.title)」"))
+                    }
+                }
+                menus.append(
+                    PlayerMenuSubmenu(
+                        id: "switch-backdrop-effect",
+                        title: "背景动效",
+                        systemImage: "sparkles",
+                        items: effectItems
                     )
                 )
                 return menus

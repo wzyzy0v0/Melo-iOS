@@ -59,13 +59,17 @@ public enum MeloLyricsSourceChoice: String, CaseIterable, Equatable, Hashable, S
     case auto
     case netease
     case neteaseOriginalOnly
+    case qq
+    case kugou
     case lrclib
 
     public var title: String {
         switch self {
-        case .auto: "自动（网易云优先）"
+        case .auto: "自动优选（多源打分）"
         case .netease: "网易云歌词"
         case .neteaseOriginalOnly: "网易云（仅原文）"
+        case .qq: "QQ 音乐歌词"
+        case .kugou: "酷狗音乐歌词"
         case .lrclib: "LRCLIB 歌词库"
         }
     }

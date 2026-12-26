@@ -18,13 +18,25 @@ struct MeloSongCommentsView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("评论分类", selection: $selectedTab) {
-                    Text("精彩评论\(hotComments.isEmpty ? "" : " (\(hotComments.count))")").tag(0)
-                    Text("最新评论\(totalCount > 0 ? " (\(totalCount))" : "")").tag(1)
+                VStack(spacing: 6) {
+                    if !artistName.isEmpty {
+                        Text(artistName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Picker("评论分类", selection: $selectedTab) {
+                        Text("精彩评论\(hotComments.isEmpty ? "" : " (\(hotComments.count))")").tag(0)
+                        Text("最新评论\(totalCount > 0 ? " (\(totalCount))" : "")").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                .padding(.top, artistName.isEmpty ? 8 : 2)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity)
+                .background(.bar)
+                Divider()
 
                 contentBody
             }
@@ -33,15 +45,6 @@ struct MeloSongCommentsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭", systemImage: "xmark", role: .close) { dismiss() }
-                }
-            }
-            .safeAreaInset(edge: .top) {
-                if !artistName.isEmpty {
-                    Text(artistName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.bottom, 2)
                 }
             }
             .task(id: songID) {

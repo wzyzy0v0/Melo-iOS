@@ -45,6 +45,23 @@ struct MeloLXSourcesPage: View {
             }
 
             Section("已安装音源（\(engine.sources.count)）") {
+                if !engine.sources.isEmpty {
+                    Button {
+                        Task { await engine.checkAllSourcesHealth() }
+                    } label: {
+                        HStack {
+                            Label(
+                                engine.isCheckingAllHealth ? "正在检测可用性…" : "检测全部音源可用性",
+                                systemImage: "stethoscope"
+                            )
+                            Spacer()
+                            if engine.isCheckingAllHealth {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(engine.isCheckingAllHealth)
+                }
                 if engine.sources.isEmpty {
                     ContentUnavailableView(
                         "暂无 LX 脚本音源",
@@ -53,24 +70,53 @@ struct MeloLXSourcesPage: View {
                     )
                 } else {
                     ForEach(engine.sources) { source in
+                        let health = engine.health(for: source.id)
                         HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(source.name).font(.headline)
-                                Text("\(source.author) · v\(source.version)")
-                                    .font(.caption)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(healthColor(health))
+                                        .frame(width: 8, height: 8)
+                                        .accessibilityHidden(true)
+                                    Text(source.name)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                }
+                                Text("\(source.author) · v\(source.version) · \(health.shortLabel)")
+                                    .font(.footnote)
                                     .foregroundStyle(.secondary)
                                 if !source.supportedSources.isEmpty {
-                                    Text("支持平台：\(source.supportedSources.keys.sorted().joined(separator: ", "))")
-                                        .font(.caption2)
+                                    let ordered = MeloLXPlatformCatalog.orderedCodes(Array(source.supportedSources.keys))
+                                    let labels = ordered.map { MeloLXPlatformCatalog.displayName(for: $0) }
+                                    Text("支持平台：\(labels.joined(separator: "、"))")
+                                        .font(.caption)
                                         .foregroundStyle(.tertiary)
                                 }
                             }
-                            Spacer()
+                            Spacer(minLength: 4)
+                            Button {
+                                Task { _ = await engine.checkHealth(id: source.id) }
+                            } label: {
+                                Group {
+                                    if case .checking = health {
+                                        ProgressView().controlSize(.small)
+                                    } else {
+                                        Image(systemName: "arrow.clockwise")
+                                            .font(.body.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .frame(width: 44, height: 44)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("重新检测 \(source.name)")
                             Toggle("", isOn: Binding(
                                 get: { source.isEnabled },
                                 set: { _ in engine.toggleSource(id: source.id) }
                             ))
                             .labelsHidden()
+                            .accessibilityLabel("启用 \(source.name)")
                         }
                     }
                     .onDelete { offsets in
@@ -142,6 +188,15 @@ struct MeloLXSourcesPage: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(message ?? "")
+        }
+    }
+
+    private func healthColor(_ health: MeloLXScriptHealth) -> Color {
+        switch health {
+        case .available: .green
+        case .checking: .orange
+        case .unavailable: .red
+        case .unknown: .secondary
         }
     }
 }

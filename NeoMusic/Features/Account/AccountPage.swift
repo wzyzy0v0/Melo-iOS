@@ -16,6 +16,7 @@ struct AccountPage: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(PlaylistLibrary.self) private var playlistLibrary: PlaylistLibrary?
     @AppStorage(AppDefaultsKey.immersiveModeEnabled) private var immersiveModeEnabled = false
+    @AppStorage("melo.player.backdropEffect") private var backdropEffectRaw = "fluid"
     @AppStorage(AppTabOrder.storageKey) private var storedTabOrder = AppTabOrder.defaultRaw
     @AppStorage(AppTabOrder.hiddenKey) private var storedTabHidden: String?
     @State private var path: [AccountRoute]
@@ -106,6 +107,21 @@ struct AccountPage: View {
                         )
                     }
                     .accessibilityIdentifier("account.immersiveMode")
+
+                    Picker(selection: $backdropEffectRaw) {
+                        Text("流光丝绸").tag("fluid")
+                        Text("极光丝带").tag("aurora")
+                        Text("柔和流云").tag("soft")
+                        Text("关闭（静态渐变）").tag("off")
+                    } label: {
+                        SettingsRowLabel(
+                            title: "播放页背景动效",
+                            systemImage: "wand.and.stars"
+                        )
+                    }
+                    .pickerStyle(.menu)
+                    .tint(.secondary)
+                    .accessibilityIdentifier("account.backdropEffect")
                 } header: {
                     Text("外观与导航")
                 } footer: {

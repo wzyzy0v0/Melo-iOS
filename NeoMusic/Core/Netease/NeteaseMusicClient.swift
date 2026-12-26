@@ -383,6 +383,30 @@ final class NeteaseMusicClient: Sendable {
     }
     @concurrent func lyrics(id: Int64, credential: NeteaseCredential) async throws -> NeteaseMusicLyrics {
         struct Text: Decodable { let lyric: String? }
+        struct NewResponse: Decodable {
+            let lrc: Text?
+            let tlyric: Text?
+            let yrc: Text?
+            let ytlrc: Text?
+            let romalrc: Text?
+        }
+        if let response: NewResponse = try? await read(
+            "/api/song/lyric/new",
+            ["id": id, "cp": false, "tv": 0, "lv": 0, "rv": 0, "kv": 0, "yv": 0, "ytv": 0, "yrv": 0],
+            credential
+        ) {
+            let lrc = response.lrc?.lyric ?? ""
+            let yrc = response.yrc?.lyric ?? ""
+            if !lrc.isEmpty || !yrc.isEmpty {
+                return .init(
+                    original: lrc,
+                    translation: response.tlyric?.lyric ?? "",
+                    yrc: yrc,
+                    yrcTranslation: response.ytlrc?.lyric ?? "",
+                    romaji: response.romalrc?.lyric ?? ""
+                )
+            }
+        }
         struct Response: Decodable { let lrc: Text?; let tlyric: Text? }
         let response: Response = try await read("/api/song/lyric", ["id": id, "lv": -1, "tv": -1], credential)
         return .init(original: response.lrc?.lyric ?? "", translation: response.tlyric?.lyric ?? "")

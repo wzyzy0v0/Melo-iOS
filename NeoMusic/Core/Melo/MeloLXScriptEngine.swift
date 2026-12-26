@@ -4,6 +4,53 @@ import Foundation
 import JavaScriptCore
 import Observation
 
+public enum MeloLXPlatformCatalog {
+    public static func displayName(for code: String) -> String {
+        switch code.lowercased() {
+        case "wy": "网易云"
+        case "tx": "QQ"
+        case "kw": "酷我"
+        case "kg": "酷狗"
+        case "mg": "咪咕"
+        case "qs", "qishui", "dy", "sodamusic": "汽水"
+        case "bili", "bilibili": "B站"
+        case "local": "本地"
+        default: code.uppercased()
+        }
+    }
+
+    public static func orderedCodes(_ rawKeys: [String]) -> [String] {
+        let priority = ["wy", "tx", "kw", "kg", "mg", "qs", "qishui", "dy", "bili"]
+        return rawKeys.sorted { lhs, rhs in
+            let li = priority.firstIndex(of: lhs.lowercased()) ?? Int.max
+            let ri = priority.firstIndex(of: rhs.lowercased()) ?? Int.max
+            if li != ri { return li < ri }
+            return lhs < rhs
+        }
+    }
+}
+
+public enum MeloLXScriptHealth: Equatable, Sendable {
+    case unknown
+    case checking
+    case available(latencyMs: Int)
+    case unavailable(reason: String)
+
+    public var isUnavailable: Bool {
+        if case .unavailable = self { return true }
+        return false
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .unknown: "未检测"
+        case .checking: "检测中…"
+        case .available(let ms): "可用 · \(ms)ms"
+        case .unavailable(let reason): "不可用：\(reason)"
+        }
+    }
+}
+
 public struct MeloLXScriptMetadata: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public var name: String
@@ -117,7 +164,7 @@ public enum MeloLXHeaderParser {
         case "jymaster", "jyeffect", "sky", "hires": ["flac24bit", "flac", "320k", "128k"]
         case "lossless": ["flac", "320k", "128k"]
         case "exhigh": ["320k", "128k"]
-        default: ["128k"]
+        default: ["128k", "320k"]
         }
         guard !available.isEmpty else { return chain }
         let allowed = Set(available.map { $0.lowercased() })
@@ -137,6 +184,8 @@ public final class MeloLXScriptEngine {
     public private(set) var lastError: String?
     public private(set) var resolvedBadgesBySongID: [Int64: MeloLXResolvedBadge] = [:]
     public private(set) var resolvedBadgesByTrackKey: [String: MeloLXResolvedBadge] = [:]
+    public private(set) var healthBySourceID: [String: MeloLXScriptHealth] = [:]
+    public private(set) var isCheckingAllHealth = false
 
     public var isFallbackEnabled: Bool {
         didSet { UserDefaults.standard.set(isFallbackEnabled, forKey: Self.fallbackEnabledKey) }
@@ -166,6 +215,14 @@ public final class MeloLXScriptEngine {
         self.registryURL = dir.appending(path: "registry.json")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         loadRegistry()
+    }
+
+    public func isUnavailable(id: String) -> Bool {
+        healthBySourceID[id]?.isUnavailable == true
+    }
+
+    public func health(for id: String) -> MeloLXScriptHealth {
+        healthBySourceID[id] ?? .unknown
     }
 
     public func resolvedBadge(for songID: Int64) -> MeloLXResolvedBadge? {
@@ -230,8 +287,12 @@ public final class MeloLXScriptEngine {
             isEnabled: true
         )
         sources.insert(meta, at: 0)
+        healthBySourceID[id] = .unknown
         saveRegistry()
         lastError = nil
+        Task { @MainActor [weak self] in
+            _ = await self?.checkHealth(id: id)
+        }
         return meta
     }
 
@@ -269,11 +330,99 @@ public final class MeloLXScriptEngine {
 
     public func removeSource(id: String) {
         runtimes.removeValue(forKey: id)
+        healthBySourceID.removeValue(forKey: id)
         if let meta = sources.first(where: { $0.id == id }) {
             try? FileManager.default.removeItem(at: directoryURL.appending(path: meta.fileName))
         }
         sources.removeAll { $0.id == id }
         saveRegistry()
+    }
+
+    public func checkAllSourcesHealth() async {
+        guard !isCheckingAllHealth else { return }
+        isCheckingAllHealth = true
+        defer { isCheckingAllHealth = false }
+        let ids = sources.map(\.id)
+        await withTaskGroup(of: Void.self) { group in
+            for id in ids {
+                group.addTask { @MainActor [weak self] in
+                    _ = await self?.checkHealth(id: id)
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    public func checkHealth(id: String) async -> MeloLXScriptHealth {
+        guard let meta = sources.first(where: { $0.id == id }) else {
+            return .unavailable(reason: "脚本不存在")
+        }
+        healthBySourceID[id] = .checking
+        let startedAt = Date()
+        do {
+            let runtime = try runtime(for: meta)
+            let declared = await runtime.initializeIfNeeded()
+            if let idx = sources.firstIndex(where: { $0.id == id }), !declared.isEmpty {
+                sources[idx].supportedSources = declared
+                saveRegistry()
+            }
+            guard await runtime.hasRequestHandler() else {
+                let status = MeloLXScriptHealth.unavailable(reason: "未注册请求处理器")
+                healthBySourceID[id] = status
+                return status
+            }
+            guard !declared.isEmpty else {
+                let status = MeloLXScriptHealth.unavailable(reason: "未声明可用平台")
+                healthBySourceID[id] = status
+                return status
+            }
+            let probeOrder: [(platform: String, rawID: String, title: String, artist: String, album: String)] = [
+                ("wy", "186016", "晴天", "周杰伦", "叶惠美"),
+                ("tx", "0039MnYb0qxYhV", "晴天", "周杰伦", "叶惠美"),
+                ("kw", "228908", "晴天", "周杰伦", "叶惠美"),
+                ("kg", "E2F84D6E492D51404D92BB276B4FE7B1", "晴天", "周杰伦", "叶惠美"),
+            ]
+            var lastReason = "无平台返回有效地址"
+            var triedAny = false
+            for probe in probeOrder where declared[probe.platform] != nil {
+                triedAny = true
+                let qualities = declared[probe.platform] ?? []
+                let quality = qualities.contains("128k") ? "128k" : (qualities.first ?? "128k")
+                do {
+                    let url = try await runtime.requestMusicURL(
+                        platform: probe.platform,
+                        songID: probe.rawID,
+                        title: probe.title,
+                        artist: probe.artist,
+                        album: probe.album,
+                        quality: quality
+                    )
+                    if await Self.verifyAudioURL(url) {
+                        let ms = max(1, Int(Date().timeIntervalSince(startedAt) * 1000))
+                        let status = MeloLXScriptHealth.available(latencyMs: ms)
+                        healthBySourceID[id] = status
+                        return status
+                    }
+                    lastReason = "返回链接不可播放"
+                } catch {
+                    lastReason = Self.compactReason(error.localizedDescription)
+                }
+            }
+            if !triedAny {
+                // Only custom platforms (e.g. qishui/migu) declared: treat initialized script as ready.
+                let ms = max(1, Int(Date().timeIntervalSince(startedAt) * 1000))
+                let status = MeloLXScriptHealth.available(latencyMs: ms)
+                healthBySourceID[id] = status
+                return status
+            }
+            let status = MeloLXScriptHealth.unavailable(reason: lastReason)
+            healthBySourceID[id] = status
+            return status
+        } catch {
+            let status = MeloLXScriptHealth.unavailable(reason: Self.compactReason(error.localizedDescription))
+            healthBySourceID[id] = status
+            return status
+        }
     }
 
     public func resolvePlayableURL(
@@ -283,7 +432,8 @@ public final class MeloLXScriptEngine {
         album: String,
         preferredNeteaseLevel: String,
         platform: String = "wy",
-        preferredScriptID: String? = nil
+        preferredScriptID: String? = nil,
+        allowFallbackOnFailure: Bool = true
     ) async throws -> (url: URL, badge: MeloLXResolvedBadge) {
         let result = try await resolvePlayableURL(
             trackKey: "netease-song:\(songID)",
@@ -293,7 +443,8 @@ public final class MeloLXScriptEngine {
             album: album,
             preferredNeteaseLevel: preferredNeteaseLevel,
             platform: platform,
-            preferredScriptID: preferredScriptID
+            preferredScriptID: preferredScriptID,
+            allowFallbackOnFailure: allowFallbackOnFailure
         )
         recordResolvedBadge(result.badge, for: songID)
         return result
@@ -307,22 +458,35 @@ public final class MeloLXScriptEngine {
         album: String,
         preferredNeteaseLevel: String,
         platform: String = "wy",
-        preferredScriptID: String? = nil
+        preferredScriptID: String? = nil,
+        allowFallbackOnFailure: Bool = true
     ) async throws -> (url: URL, badge: MeloLXResolvedBadge) {
-        let candidatesSources: [MeloLXScriptMetadata]
+        let orderedScripts: [MeloLXScriptMetadata]
         if let preferredScriptID {
-            candidatesSources = sources.filter { $0.id == preferredScriptID }
-            guard !candidatesSources.isEmpty else {
+            let primary = sources.filter { $0.id == preferredScriptID }
+            if allowFallbackOnFailure {
+                let healthyOthers = sources.filter { $0.id != preferredScriptID && $0.isEnabled && !isUnavailable(id: $0.id) }
+                let unhealthyOthers = sources.filter { $0.id != preferredScriptID && $0.isEnabled && isUnavailable(id: $0.id) }
+                orderedScripts = primary + healthyOthers + unhealthyOthers
+            } else {
+                orderedScripts = primary
+            }
+            guard !orderedScripts.isEmpty else {
                 throw MeloLXScriptError.invalidScript("所选 LX 脚本不存在或已被删除")
             }
         } else {
-            candidatesSources = sources.filter(\.isEnabled)
-            guard !candidatesSources.isEmpty else {
+            let enabled = sources.filter(\.isEnabled)
+            guard !enabled.isEmpty else {
                 throw MeloLXScriptError.noEnabledSource
             }
+            let healthy = enabled.filter { !isUnavailable(id: $0.id) }
+            let unhealthy = enabled.filter { isUnavailable(id: $0.id) }
+            orderedScripts = healthy.isEmpty ? unhealthy : (healthy + unhealthy)
         }
+
         var errors: [String] = []
-        for meta in candidatesSources {
+        for meta in orderedScripts {
+            let startedAt = Date()
             do {
                 let runtime = try runtime(for: meta)
                 let declared = await runtime.initializeIfNeeded()
@@ -330,29 +494,46 @@ public final class MeloLXScriptEngine {
                     sources[idx].supportedSources = declared
                     saveRegistry()
                 }
-                if preferredScriptID == nil && !declared.isEmpty && declared[platform] == nil {
+                if !declared.isEmpty && declared[platform] == nil {
                     continue
                 }
                 let candidates = MeloLXHeaderParser.qualityCandidates(
                     preferredNeteaseLevel: preferredNeteaseLevel,
                     available: declared[platform] ?? []
                 )
+                var scriptErr: String?
                 for q in candidates {
-                    if let resolved = try? await runtime.requestMusicURL(
-                        platform: platform,
-                        songID: rawID,
-                        title: title,
-                        artist: artist,
-                        album: album,
-                        quality: q
-                    ) {
-                        let badge = MeloLXResolvedBadge(scriptName: meta.name, qualityCode: q)
-                        recordResolvedBadge(badge, forTrackKey: trackKey)
-                        return (resolved, badge)
+                    do {
+                        let resolved = try await runtime.requestMusicURL(
+                            platform: platform,
+                            songID: rawID,
+                            title: title,
+                            artist: artist,
+                            album: album,
+                            quality: q
+                        )
+                        if await Self.verifyAudioURL(resolved) {
+                            let ms = max(1, Int(Date().timeIntervalSince(startedAt) * 1000))
+                            healthBySourceID[meta.id] = .available(latencyMs: ms)
+                            let badge = MeloLXResolvedBadge(scriptName: meta.name, qualityCode: q)
+                            recordResolvedBadge(badge, forTrackKey: trackKey)
+                            return (resolved, badge)
+                        }
+                        scriptErr = "返回链接无法播放"
+                    } catch {
+                        scriptErr = Self.compactReason(error.localizedDescription)
+                    }
+                }
+                if let scriptErr {
+                    errors.append("\(meta.name): \(scriptErr)")
+                    if meta.id == preferredScriptID {
+                        healthBySourceID[meta.id] = .unavailable(reason: scriptErr)
                     }
                 }
             } catch {
-                errors.append("\(meta.name): \(error.localizedDescription)")
+                let compact = Self.compactReason(error.localizedDescription)
+                errors.append("\(meta.name): \(compact)")
+                healthBySourceID[meta.id] = .unavailable(reason: compact)
             }
         }
         let message = errors.isEmpty ? "没有可用音源返回有效播放地址" : errors.joined(separator: "; ")
@@ -367,6 +548,30 @@ public final class MeloLXScriptEngine {
         runtimes[meta.id] = created
         return created
     }
+
+    private static func verifyAudioURL(_ url: URL) async -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        request.httpMethod = "GET"
+        request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else {
+            return false
+        }
+        guard (200...206).contains(http.statusCode) else { return false }
+        let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if contentType.contains("text/html") || contentType.contains("application/json") {
+            return false
+        }
+        return true
+    }
+
+    private static func compactReason(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count <= 24 { return trimmed.isEmpty ? "请求失败" : trimmed }
+        return String(trimmed.prefix(24)) + "…"
+    }
 }
 
 private final class MeloLXScriptRuntime: @unchecked Sendable {
@@ -377,10 +582,22 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
     private var requestHandler: JSValue?
     private var declaredSources: [String: [String]] = [:]
     private var initialized = false
+    private var initedWaiters: [() -> Void] = []
+    private var receivedInited = false
+    private var timers: [Int: DispatchWorkItem] = [:]
+    private var nextTimerID = 1
 
     init(metadata: MeloLXScriptMetadata, rawScript: String) {
         self.metadata = metadata
         self.rawScript = rawScript
+    }
+
+    func hasRequestHandler() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [weak self] in
+                continuation.resume(returning: self?.requestHandler != nil)
+            }
+        }
     }
 
     func initializeIfNeeded() async -> [String: [String]] {
@@ -396,7 +613,20 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
                 }
                 self.bootstrap()
                 self.initialized = true
-                continuation.resume(returning: self.declaredSources)
+                if self.receivedInited {
+                    continuation.resume(returning: self.declaredSources)
+                    return
+                }
+                var resumed = false
+                let finish: () -> Void = {
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume(returning: self.declaredSources)
+                }
+                self.initedWaiters.append(finish)
+                self.queue.asyncAfter(deadline: .now() + 3.5) {
+                    finish()
+                }
             }
         }
     }
@@ -446,7 +676,9 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
                 }
                 let onFulfilled: @convention(block) (JSValue) -> Void = { val in
                     let str = val.isString ? val.toString() : val.forProperty("url")?.toString()
-                    if let s = str, let url = URL(string: s), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                    if let s = str?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       let url = URL(string: s),
+                       ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
                         finish(.success(url))
                     } else {
                         finish(.failure(MeloLXScriptError.resolutionFailed("返回的 URL 无效")))
@@ -460,7 +692,7 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
                     unsafeBitCast(onRejected, to: AnyObject.self),
                 ])
                 ctx.evaluateScript("void 0;")
-                DispatchQueue.global().asyncAfter(deadline: .now() + 12) {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
                     finish(.failure(MeloLXScriptError.resolutionFailed("请求超时")))
                 }
             }
@@ -483,14 +715,66 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
                 }
                 self.declaredSources = parsed
             }
+            self.receivedInited = true
+            let waiters = self.initedWaiters
+            self.initedWaiters.removeAll()
+            waiters.forEach { $0() }
         }
         let onBlock: @convention(block) (String, JSValue) -> Void = { [weak self] eventName, handler in
             if eventName == "request", !handler.isUndefined {
                 self?.requestHandler = handler
             }
         }
+        let setTimeoutBlock: @convention(block) (JSValue, Double) -> Int = { [weak self] callback, delayMs in
+            guard let self, !callback.isUndefined else { return 0 }
+            let id = self.nextTimerID
+            self.nextTimerID += 1
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.timers.removeValue(forKey: id)
+                callback.call(withArguments: [])
+            }
+            self.timers[id] = work
+            let delay = max(0, min(delayMs, 30_000)) / 1000.0
+            self.queue.asyncAfter(deadline: .now() + delay, execute: work)
+            return id
+        }
+        let clearTimeoutBlock: @convention(block) (Int) -> Void = { [weak self] id in
+            self?.timers.removeValue(forKey: id)?.cancel()
+        }
+
+        let bufEncodeBlock: @convention(block) (JSValue, String) -> String = { input, encoding in
+            let enc = encoding.lowercased()
+            let data: Data
+            if input.isString, let s = input.toString() {
+                switch enc {
+                case "base64": data = Data(base64Encoded: s) ?? Data()
+                case "hex": data = Self.dataFromHex(s)
+                case "latin1", "binary": data = s.data(using: .isoLatin1) ?? Data()
+                default: data = Data(s.utf8)
+                }
+            } else if input.isArray, let nums = input.toArray() as? [NSNumber] {
+                data = Data(nums.map { UInt8(truncatingIfNeeded: $0.intValue) })
+            } else {
+                data = Data()
+            }
+            return data.base64EncodedString()
+        }
+        let bufToStringBlock: @convention(block) (String, String) -> String = { base64Input, format in
+            let data = Data(base64Encoded: base64Input) ?? Data(base64Input.utf8)
+            switch format.lowercased() {
+            case "base64": return data.base64EncodedString()
+            case "hex": return data.map { String(format: "%02x", $0) }.joined()
+            case "latin1", "binary": return String(data: data, encoding: .isoLatin1) ?? ""
+            default: return String(data: data, encoding: .utf8) ?? ""
+            }
+        }
+
         let md5Block: @convention(block) (String) -> String = { input in
             Insecure.MD5.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let sha256Block: @convention(block) (String) -> String = { input in
+            SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
         }
         let randomHexBlock: @convention(block) (Int) -> String = { count in
             let size = min(max(count, 1), 1024)
@@ -499,7 +783,7 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
             return bytes.map { String(format: "%02x", $0) }.joined()
         }
         let aesBlock: @convention(block) (String, String, String, String) -> String = { base64Input, mode, keyStr, ivStr in
-            guard let input = Data(base64Encoded: base64Input),
+            guard let input = Data(base64Encoded: base64Input) ?? base64Input.data(using: .utf8),
                   let keyData = keyStr.data(using: .utf8) else { return "" }
             let ivData = ivStr.data(using: .utf8) ?? Data(count: kCCBlockSizeAES128)
             let isECB = mode.lowercased().contains("ecb")
@@ -540,16 +824,19 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
             }
             let opts = options.toDictionary() ?? [:]
             let method = (opts["method"] as? String ?? "GET").uppercased()
-            let timeout = TimeInterval((opts["timeout"] as? NSNumber)?.doubleValue ?? 15000) / 1000.0
-            var req = URLRequest(url: url, timeoutInterval: max(3, min(timeout, 30)))
+            let timeout = TimeInterval((opts["timeout"] as? NSNumber)?.doubleValue ?? 12000) / 1000.0
+            var req = URLRequest(url: url, timeoutInterval: max(3, min(timeout, 25)))
             req.httpMethod = method
             if let headers = opts["headers"] as? [String: Any] {
                 for (k, v) in headers {
                     req.setValue("\(v)", forHTTPHeaderField: k)
                 }
             }
+            if req.value(forHTTPHeaderField: "User-Agent") == nil {
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+            }
             if method != "GET" && method != "HEAD" {
-                if let body = opts["body"] {
+                if let body = opts["body"] ?? opts["json"] {
                     if let s = body as? String {
                         req.httpBody = s.data(using: .utf8)
                     } else if let obj = try? JSONSerialization.data(withJSONObject: body) {
@@ -586,6 +873,7 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
                     }
                     let respObj: [String: Any] = [
                         "statusCode": status,
+                        "status": status,
                         "statusMessage": HTTPURLResponse.localizedString(forStatusCode: status),
                         "headers": respHeaders,
                         "raw": rawText,
@@ -598,8 +886,13 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
 
         ctx.setObject(unsafeBitCast(sendBlock, to: AnyObject.self), forKeyedSubscript: "__melo_send" as NSString)
         ctx.setObject(unsafeBitCast(onBlock, to: AnyObject.self), forKeyedSubscript: "__melo_on" as NSString)
+        ctx.setObject(unsafeBitCast(setTimeoutBlock, to: AnyObject.self), forKeyedSubscript: "__melo_setTimeout" as NSString)
+        ctx.setObject(unsafeBitCast(clearTimeoutBlock, to: AnyObject.self), forKeyedSubscript: "__melo_clearTimeout" as NSString)
+        ctx.setObject(unsafeBitCast(bufEncodeBlock, to: AnyObject.self), forKeyedSubscript: "__melo_bufFrom" as NSString)
+        ctx.setObject(unsafeBitCast(bufToStringBlock, to: AnyObject.self), forKeyedSubscript: "__melo_bufToString" as NSString)
         ctx.setObject(unsafeBitCast(requestBridge, to: AnyObject.self), forKeyedSubscript: "__melo_request" as NSString)
         ctx.setObject(unsafeBitCast(md5Block, to: AnyObject.self), forKeyedSubscript: "__melo_md5" as NSString)
+        ctx.setObject(unsafeBitCast(sha256Block, to: AnyObject.self), forKeyedSubscript: "__melo_sha256" as NSString)
         ctx.setObject(unsafeBitCast(randomHexBlock, to: AnyObject.self), forKeyedSubscript: "__melo_randomHex" as NSString)
         ctx.setObject(unsafeBitCast(aesBlock, to: AnyObject.self), forKeyedSubscript: "__melo_aes" as NSString)
 
@@ -618,9 +911,9 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
         ctx.evaluateScript("""
         var globalThis = this;
         var window = this;
-        var console = { log: function() {}, warn: function() {}, error: function() {} };
-        var setTimeout = function(fn) { if (typeof fn === 'function') fn(); return 0; };
-        var clearTimeout = function() {};
+        var console = { log: function() {}, warn: function() {}, error: function() {}, info: function() {} };
+        var setTimeout = function(fn, ms) { return __melo_setTimeout(fn, Number(ms) || 0); };
+        var clearTimeout = function(id) { __melo_clearTimeout(Number(id) || 0); };
         var lx = {
           EVENT_NAMES: { request: 'request', inited: 'inited', updateAlert: 'updateAlert' },
           env: 'mobile',
@@ -636,12 +929,13 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
           utils: {
             crypto: {
               md5: function(str) { return __melo_md5(String(str)); },
+              sha256: function(str) { return __melo_sha256(String(str)); },
               randomBytes: function(n) { return __melo_randomHex(Number(n) || 16); },
               aesEncrypt: function(buf, mode, key, iv) { return __melo_aes(String(buf), String(mode), String(key), String(iv || '')); }
             },
             buffer: {
-              from: function(v) { return String(v); },
-              bufToString: function(v) { return String(v); }
+              from: function(v, enc) { return __melo_bufFrom(v, String(enc || 'utf8')); },
+              bufToString: function(v, fmt) { return __melo_bufToString(String(v), String(fmt || 'utf8')); }
             }
           }
         };
@@ -649,5 +943,19 @@ private final class MeloLXScriptRuntime: @unchecked Sendable {
 
         ctx.evaluateScript(rawScript)
         self.context = ctx
+    }
+
+    private static func dataFromHex(_ hex: String) -> Data {
+        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        var bytes = [UInt8]()
+        var idx = cleaned.startIndex
+        while idx < cleaned.endIndex {
+            let next = cleaned.index(idx, offsetBy: 2, limitedBy: cleaned.endIndex) ?? cleaned.endIndex
+            if let byte = UInt8(cleaned[idx..<next], radix: 16) {
+                bytes.append(byte)
+            }
+            idx = next
+        }
+        return Data(bytes)
     }
 }
