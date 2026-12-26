@@ -371,41 +371,196 @@ private struct LocalLyricsRow: View {
     }
 }
 
+nonisolated private struct LyricWordAttribute: TextAttribute, Hashable, Sendable {
+    let index: Int
+    let startTime: TimeInterval
+    let endTime: TimeInterval
+}
+
 private struct WordSyncedLyricLineView: View {
     let line: PlayerLyricLine
     let fontSize: CGFloat
     let foreground: Color
     let appearance: LyricsRowAppearance
 
+    private let motion = AppleMusicLyricsMotionProfile.iOS26_6
+
+    private var scaleRatio: CGFloat {
+        max(0.75, fontSize / CGFloat(AppleMusicLyricsTypographyProfile.iOS26_6.primaryFontSize))
+    }
+
+    private var upcomingOpacity: Double {
+        appearance.increasedContrast
+            ? motion.increasedContrastSelectedUpcomingTextOpacity
+            : motion.selectedUpcomingTextOpacity
+    }
+
+    private var lineEndTime: TimeInterval {
+        line.endTime ?? line.words.map(\.endTime).max() ?? line.time
+    }
+
+    private var styledText: Text {
+        var combined = Text("")
+        for (index, word) in line.words.enumerated() {
+            let segment = Text(word.text)
+                .customAttribute(
+                    LyricWordAttribute(
+                        index: index,
+                        startTime: word.startTime,
+                        endTime: word.endTime
+                    )
+                )
+            combined = Text("\(combined)\(segment)")
+        }
+        return combined
+            .font(.system(size: fontSize, weight: .bold))
+    }
+
     var body: some View {
-        let isRunning = appearance.isPageActive && appearance.timelineAnchor.rate > 0
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRunning)) { _ in
-            let live = appearance.timelineAnchor.elapsed()
-            let now = appearance.progressInteraction?.displayProgress(live: live) ?? live
-            Text(attributedText(at: now))
-                .font(.system(size: fontSize, weight: .bold))
+        let interaction = appearance.progressInteraction
+        let scrubbingTime = interaction?.scrubbingProgress
+        let anchor = appearance.timelineAnchor
+        let awaitingCommit = interaction?.isAwaitingCommittedSeek(live: anchor.elapsed()) == true
+        let animatesLive = appearance.focused
+            && appearance.isPageActive
+            && anchor.rate > 0
+            && scrubbingTime == nil
+            && !awaitingCommit
+
+        if animatesLive {
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in
+                renderedText(at: anchor.elapsed() + motion.animationHeadstart)
+            }
+        } else {
+            let staticTime: TimeInterval = if let scrubbingTime {
+                scrubbingTime
+            } else if awaitingCommit, let interaction {
+                interaction.displayProgress(live: anchor.elapsed())
+            } else {
+                anchor.elapsed()
+            }
+            renderedText(at: staticTime)
         }
     }
 
-    private func attributedText(at time: TimeInterval) -> AttributedString {
-        var result = AttributedString()
-        for word in line.words {
-            var chunk = AttributedString(word.text)
-            let alpha: Double
-            if time >= word.endTime {
-                alpha = 1.0
-            } else if time <= word.startTime {
-                alpha = 0.36
-            } else {
-                let dur = max(0.05, word.endTime - word.startTime)
-                let p = min(max((time - word.startTime) / dur, 0), 1)
-                let eased = p * p * (3.0 - 2.0 * p)
-                alpha = 0.36 + 0.64 * eased
-            }
-            chunk.foregroundColor = foreground.opacity(alpha)
-            result.append(chunk)
+    private func renderedText(at time: TimeInterval) -> some View {
+        let ratio = scaleRatio
+        return styledText
+            .textRenderer(
+                WordSyncedLyricRenderer(
+                    time: time,
+                    lineEndTime: lineEndTime,
+                    foreground: foreground,
+                    upcomingOpacity: upcomingOpacity,
+                    feather: CGFloat(motion.lineProgressionGradientFeather) * ratio,
+                    syllableLift: CGFloat(motion.syllableLift) * ratio,
+                    glowRadius: CGFloat(motion.glowRadius) * ratio,
+                    finishDuration: motion.lineFinishProgressAnimationDuration
+                )
+            )
+    }
+}
+
+nonisolated private struct WordSyncedLyricRenderer: TextRenderer {
+    let time: TimeInterval
+    let lineEndTime: TimeInterval
+    let foreground: Color
+    let upcomingOpacity: Double
+    let feather: CGFloat
+    let syllableLift: CGFloat
+    let glowRadius: CGFloat
+    let finishDuration: TimeInterval
+
+    var displayPadding: EdgeInsets {
+        EdgeInsets(top: 10, leading: 8, bottom: 8, trailing: 8)
+    }
+
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        let lineSettle: Double
+        if time <= lineEndTime {
+            lineSettle = 1.0
+        } else {
+            let settleDuration = max(0.05, finishDuration)
+            let settleProgress = min(max((time - lineEndTime) / settleDuration, 0), 1)
+            lineSettle = 1.0 - smoothstep(settleProgress)
         }
-        return result
+
+        for line in layout {
+            for run in line {
+                guard let attr = run[LyricWordAttribute.self] else {
+                    ctx.draw(run)
+                    continue
+                }
+                let rect = run.typographicBounds.rect
+                let duration = max(0.06, attr.endTime - attr.startTime)
+
+                if time <= attr.startTime {
+                    var copy = ctx
+                    copy.opacity = upcomingOpacity
+                    copy.draw(run)
+                } else if time >= attr.endTime {
+                    let decay = max(0, 1 - (time - attr.endTime) / 0.45)
+                    let liftY = syllableLift * (0.35 + 0.65 * smoothstep(decay)) * lineSettle
+                    var copy = ctx
+                    if liftY > 0.01 {
+                        copy.translateBy(x: 0, y: -liftY)
+                    }
+                    copy.draw(run)
+                } else {
+                    let p = min(max((time - attr.startTime) / duration, 0), 1)
+                    let rise = smoothstep(min((time - attr.startTime) / min(duration, 0.28), 1))
+                    let liftY = syllableLift * rise * lineSettle
+
+                    let longWeight = min(max((duration - 0.70) / 0.60, 0), 1)
+                    let bell = sin(.pi * p)
+                    let scale = 1.0 + 0.07 * longWeight * bell
+                    let glowAlpha = (0.16 + 0.42 * longWeight) * bell
+
+                    var wordCtx = ctx
+                    if liftY > 0.01 {
+                        wordCtx.translateBy(x: 0, y: -liftY)
+                    }
+                    if scale > 1.0005 {
+                        wordCtx.translateBy(x: rect.midX, y: rect.midY)
+                        wordCtx.scaleBy(x: scale, y: scale)
+                        wordCtx.translateBy(x: -rect.midX, y: -rect.midY)
+                    }
+
+                    var baseCtx = wordCtx
+                    baseCtx.opacity = upcomingOpacity
+                    baseCtx.draw(run)
+
+                    let w = min(feather, max(rect.width * 0.9, 16))
+                    let leadEdge = rect.minX + CGFloat(p) * (rect.width + w)
+                    let solidEnd = leadEdge - w
+                    let maskRect = rect.insetBy(dx: -glowRadius - 8, dy: -glowRadius - 8)
+
+                    wordCtx.drawLayer { layerCtx in
+                        if glowAlpha > 0.01 {
+                            layerCtx.addFilter(.shadow(color: foreground.opacity(glowAlpha), radius: glowRadius))
+                        }
+                        layerCtx.draw(run)
+                        layerCtx.blendMode = .destinationIn
+                        layerCtx.fill(
+                            Path(maskRect),
+                            with: .linearGradient(
+                                Gradient(stops: [
+                                    .init(color: .white, location: 0),
+                                    .init(color: .clear, location: 1),
+                                ]),
+                                startPoint: CGPoint(x: solidEnd, y: rect.midY),
+                                endPoint: CGPoint(x: leadEdge, y: rect.midY)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func smoothstep(_ x: Double) -> Double {
+        let t = min(max(x, 0), 1)
+        return t * t * (3.0 - 2.0 * t)
     }
 }
 

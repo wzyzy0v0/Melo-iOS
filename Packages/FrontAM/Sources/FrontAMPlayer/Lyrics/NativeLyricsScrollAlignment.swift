@@ -164,6 +164,8 @@ extension NativeLyricsScrollView {
                 if appearance.interludeInterval != interval {
                     appearance.interludeInterval = interval
                 }
+            }
+            if isInterlude || desiredFocused || renderedLines[row].hasWordSync {
                 if appearance.timelineAnchor != input.timelineAnchor {
                     appearance.timelineAnchor = input.timelineAnchor
                 }

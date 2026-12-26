@@ -138,7 +138,7 @@ public struct PlayerLyricLine: Identifiable, Equatable, Sendable {
         self.words = words
     }
 
-    public var hasWordSync: Bool { words.count > 1 && words.contains { $0.endTime > $0.startTime } }
+    public var hasWordSync: Bool { !words.isEmpty && words.contains { $0.endTime > $0.startTime } }
     var hasOriginalText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var hasText: Bool { hasOriginalText || !translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
