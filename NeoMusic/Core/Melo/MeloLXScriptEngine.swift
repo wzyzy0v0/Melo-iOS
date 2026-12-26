@@ -345,8 +345,8 @@ public final class MeloLXScriptEngine {
         let ids = sources.map(\.id)
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
-                group.addTask { @MainActor [weak self] in
-                    _ = await self?.checkHealth(id: id)
+                group.addTask {
+                    _ = await MeloLXScriptEngine.shared.checkHealth(id: id)
                 }
             }
         }
