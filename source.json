@@ -31,6 +31,14 @@
       },
       "versions": [
         {
+          "version": "0.1.1",
+          "date": "2026-12-26",
+          "minOSVersion": "27.0",
+          "downloadURL": "https://github.com/wzyzy0v0/Melo-iOS/releases/download/v0.1.1/Melo.ipa",
+          "size": 35292194,
+          "localizedDescription": "Melo iOS v0.1.1：直接复用 MeloX 原生 Apple Music 播放页 Metal 背景动效（旋转模糊 + 歌词页 Pinch 网格形变）与逐字歌词渲染器（整行连续 30pt 羽化扫光 / 抬升保持 / 长音 1.14x 错峰放大与双层柔光晕），通过降采样画布与三段快路径彻底解决卡顿；修复 QQ 音乐与酷狗歌词源失效问题；保障喜爱歌曲子页返回按钮显示。"
+        },
+        {
           "version": "0.1.0",
           "date": "2026-12-26",
           "minOSVersion": "27.0",
